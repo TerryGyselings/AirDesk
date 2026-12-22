@@ -200,6 +200,9 @@ def test_project_scroll_settings_are_valid():
     assert scroll.freeze_cursor is False  # le curseur suit toujours la main
     assert scroll.gain_horizontal == pytest.approx(1.5 * scroll.gain)
     assert scroll.post_exit_block_ms == 400
+    assert scroll.vertical_output == "wheel"  # vertical à la molette
+    assert scroll.horizontal_output == "arrows"  # horizontal aux flèches (PowerPoint, Canva)
+    assert scroll.arrow_step == 0.25
     assert scroll.exit_cursor == "absorb"
     assert scroll.dead_zone < scroll.axis_lock_distance
 
@@ -211,6 +214,9 @@ def test_project_scroll_settings_are_valid():
     ({"exit_cursor": "glisse"}, "exit_cursor"),
     ({"absorb_ratio": 1.5}, "absorb_ratio"),
     ({"gain_horizontal": -1}, "gain_horizontal"),
+    ({"horizontal_output": "souris"}, "horizontal_output"),
+    ({"vertical_output": "clavier"}, "vertical_output"),
+    ({"arrow_step": 0}, "arrow_step"),
     ({"post_exit_block_ms": -10}, "post_exit_block_ms"),
 ])
 def test_invalid_scroll_settings_are_rejected_in_french(tmp_path, settings, message):

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from airdesk.config import (
@@ -28,7 +28,7 @@ from airdesk.config import (
     ScrollConfig,
 )
 from airdesk.gesture_analysis import Proposal, Sample, propose_threshold, read_dataset
-from airdesk.interpretation.state_machine import GestureStateMachine, Scroll, State
+from airdesk.interpretation.state_machine import GestureStateMachine, KeyPress, Scroll, State
 from airdesk.perception.one_euro import PointFilter
 from airdesk.vocabulary_analysis import OPEN_HAND, features_from_sample, split_takes
 
@@ -268,6 +268,12 @@ class TakeReplay:
     unexpected: float  # crans émis quand aucun défilement n'est attendu (débrayage, négatif)
     first_entry_delay: float | None  # 1re entrée de la séquence : posture -> premier cran
     later_entry_delays: list[float]  # entrées suivantes (débrayages, reprises)
+    # Flèches (axe réglé sur "arrows") : nombre par touche, flèches dans le sens de la main
+    # ou à l'envers, flèches quand aucun défilement n'est attendu.
+    arrows: dict[str, int] = field(default_factory=dict)
+    arrow_direction_ok: int = 0
+    arrow_direction_wrong: int = 0
+    arrows_unexpected: int = 0
 
 
 # Temps de réaction à la consigne du métronome : environ 300 ms (ordre de grandeur du temps
@@ -301,6 +307,48 @@ def follows_hand(event, hand_move: tuple[float, float], natural: bool) -> bool |
             return None
         return event.dx * hand_move[0] * sign < 0
     return None
+
+
+def key_follows_hand(key: str, hand_move: tuple[float, float], natural: bool) -> bool | None:
+    """La flèche va-t-elle dans le sens de la main sur cette image ? Sens naturel : main vers
+    la gauche (x diminue) -> right ; main vers le haut (y diminue) -> down. None si la main
+    n'a pas bougé sur l'axe de la flèche."""
+    if key in ("left", "right"):
+        move = hand_move[0]
+        expected = "right" if move < 0 else "left"
+    else:
+        move = hand_move[1]
+        expected = "down" if move < 0 else "up"
+    if move == 0:
+        return None
+    if not natural:
+        expected = {"left": "right", "right": "left", "up": "down", "down": "up"}[expected]
+    return key == expected
+
+
+def score_key(replay: TakeReplay, key: str, cue: str | None, t_ms: float, natural: bool,
+              hand_move: tuple[float, float]) -> None:
+    """Classe une flèche : attendue ou non (métronome décalé), axe, sens par rapport à la
+    main (une flèche compte pour 1)."""
+    replay.arrows[key] = replay.arrows.get(key, 0) + 1
+    follows = key_follows_hand(key, hand_move, natural)
+    if follows is True:
+        replay.arrow_direction_ok += 1
+    elif follows is False:
+        replay.arrow_direction_wrong += 1
+    if cue is None:
+        replay.arrows_unexpected += 1
+        return
+    expected = scroll_cue(cue, max(0.0, t_ms - CUE_REACTION_MS))
+    if not expected.expect_scroll:
+        replay.arrows_unexpected += 1
+        return
+    if expected.axis is not None:
+        key_axis = "h" if key in ("left", "right") else "v"
+        if key_axis == expected.axis:
+            replay.correct_axis += 1
+        else:
+            replay.wrong_axis += 1
 
 
 def replay_take(label: str, take: list[ScrollSample], pinch: PinchConfig,
@@ -364,6 +412,9 @@ def replay_take(label: str, take: list[ScrollSample], pinch: PinchConfig,
         if machine.gesture_event:
             replay.gestures.append(machine.gesture_event)
         for event in events:
+            if isinstance(event, KeyPress):
+                score_key(replay, event.key, cue, t, scroll.natural, hand_move)
+                continue
             if not isinstance(event, Scroll):
                 continue
             replay.notches_x += event.dx

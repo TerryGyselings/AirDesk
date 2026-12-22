@@ -94,6 +94,15 @@ def long_press_message(long_press_ms: float, system_double_click_ms: float) -> s
 SIDE_NAMES = {"right": "droite", "left": "gauche", "any": "n'importe laquelle"}
 
 
+OUTPUT_NAMES = {"wheel": "molette", "arrows": "flèches"}
+
+
+def scroll_message(scroll) -> str:
+    """« Défilement à deux doigts : vertical molette, horizontal flèches »."""
+    return (f"Défilement à deux doigts : vertical {OUTPUT_NAMES[scroll.vertical_output]}, "
+            f"horizontal {OUTPUT_NAMES[scroll.horizontal_output]}")
+
+
 def scroll_point_raw(hand, aspect: float) -> tuple[float, float]:
     """Point suivi pour le défilement : milieu des bouts de l'index et du majeur, en unités
     homogènes (x multiplié par l'aspect, comme y), avant filtrage."""
@@ -145,7 +154,7 @@ def run(
     print(long_press_message(cfg.pinch.long_press_ms, system_double_click_ms))
     if cfg.scroll.enabled:
         cursor = "figé" if cfg.scroll.freeze_cursor else "suit la main"
-        print(f"Défilement à deux doigts (pavé tactile) : curseur {cursor}")
+        print(scroll_message(cfg.scroll) + f" ; curseur {cursor}")
     machine = GestureStateMachine(cfg.engagement, cfg.pinch, cfg.fingers, cfg.pointer,
                                   system_double_click_ms, cfg.scroll)
     selector = HandSelector(cfg.hand.preferred, cfg.hand.max_jump, cfg.engagement.hold_ms)
@@ -311,6 +320,7 @@ def run(
                         scroll_dx=machine.scroll_dx,
                         scroll_dy=machine.scroll_dy,
                         scroll_axis=machine.scroll_axis,
+                        scroll_key=machine.scroll_key,
                     )
 
                 if show_preview:

@@ -148,7 +148,15 @@ class Scroll:
     dy: float
 
 
-Event = Move | MoveTo | Click | ClickAt | Press | Release | PressAt | Scroll
+@dataclass(frozen=True)
+class KeyPress:
+    """Pression (appui + relâchement) d'une flèche du clavier : "left", "right", "up" ou
+    "down". Défilement par flèches (scroll.horizontal_output / vertical_output "arrows")."""
+
+    key: str
+
+
+Event = Move | MoveTo | Click | ClickAt | Press | Release | PressAt | Scroll | KeyPress
 
 
 class GestureStateMachine:
@@ -212,6 +220,7 @@ class GestureStateMachine:
         self.scroll_posture = ""
         self.scroll_dx = 0.0
         self.scroll_dy = 0.0
+        self.scroll_key = ""  # flèches envoyées à cette image (« right », « right+right »...)
         self.scroll_axis = ""
         index_thresholds = RuleThresholds(
             enter=pinch.enter,
@@ -340,6 +349,7 @@ class GestureStateMachine:
         events: list[Event] = []
         self.scroll_dx = 0.0
         self.scroll_dy = 0.0
+        self.scroll_key = ""
         self.gesture_event = ""
         self.decision_ms = None
         self.ambiguous = False
@@ -515,6 +525,9 @@ class GestureStateMachine:
             events.append(Scroll(dx, dy))
             self.scroll_dx = dx
             self.scroll_dy = dy
+        for key in self._scroll_tracker.keys:  # axe réglé sur les flèches du clavier
+            events.append(KeyPress(key))
+        self.scroll_key = "+".join(self._scroll_tracker.keys)
         return True
 
     def _blocked_after_scroll(self, t_ms, index_value, middle_value) -> bool:

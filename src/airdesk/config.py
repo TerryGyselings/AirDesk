@@ -139,6 +139,14 @@ class ScrollConfig:
     # Gain de l'axe horizontal (gain sert au vertical) : dans un tableur, un cran horizontal
     # déplace moins de colonnes qu'un cran vertical de lignes.
     gain_horizontal: float = 9.0
+    # Sortie de chaque axe : "wheel" (molette) ou "arrows" (flèches du clavier). PowerPoint
+    # en diaporama et Canva ignorent la molette horizontale mais suivent les flèches : par
+    # défaut, vertical à la molette, horizontal aux flèches (2026-12-22). En flèches : une
+    # pression chaque fois que le parcours sur l'axe atteint arrow_step (tailles de main) ;
+    # gain_horizontal ne sert qu'en molette.
+    vertical_output: str = "wheel"
+    horizontal_output: str = "arrows"
+    arrow_step: float = 0.25
     natural: bool = True
     axis_lock_distance: float = 0.10
     dead_zone: float = 0.02
@@ -169,6 +177,12 @@ class ScrollConfig:
             errors.append("scroll.dead_zone doit rester sous scroll.axis_lock_distance")
         if self.relock_ratio != 0 and self.relock_ratio <= 1:
             errors.append("scroll.relock_ratio doit valoir 0 (désactivé) ou plus de 1")
+        for name in ("vertical_output", "horizontal_output"):
+            if getattr(self, name) not in ("wheel", "arrows"):
+                errors.append(f"scroll.{name} inconnu : '{getattr(self, name)}' "
+                              "(choix : wheel, arrows)")
+        if self.arrow_step <= 0:
+            errors.append("scroll.arrow_step doit être strictement positif")
         if self.exit_cursor not in ("absorb", "jump"):
             errors.append(f"scroll.exit_cursor inconnu : '{self.exit_cursor}' "
                           "(choix : absorb, jump)")

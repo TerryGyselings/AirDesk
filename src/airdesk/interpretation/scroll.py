@@ -56,7 +56,7 @@ def scroll_posture(features, closing_speed: float | None, cfg: ScrollConfig) -> 
 
 
 class ScrollTracker:
-    """Déplacement du point suivi -> crans de molette.
+    """Déplacement du point suivi -> crans de molette, ou flèches du clavier.
 
     - `start(point)` : nouvel ancrage (entrée en défilement, ou reprise après un débrayage) :
       aucun saut, on ne compte que le mouvement à partir d'ici.
@@ -73,6 +73,12 @@ class ScrollTracker:
       sur le même axe ne font pas basculer (voir tests/test_scroll.py).
     - Crans = déplacement sur l'axe (tailles de main) x `gain` (vertical) ou
       `gain_horizontal` (horizontal), signe selon `natural`.
+    - Flèches (`vertical_output` / `horizontal_output` = "arrows", 2026-12-22) : même suivi,
+      mais une pression de flèche chaque fois que le parcours sur l'axe verrouillé atteint
+      `arrow_step` (accumulateur : le reste est gardé ; remis à zéro à chaque entrée en
+      défilement et à chaque changement d'axe). Les flèches de l'image sont dans `keys`
+      après chaque `update` (le tuple renvoyé ne garde que les crans de molette).
+      PowerPoint en diaporama et Canva ignorent la molette horizontale, pas les flèches.
 
     Les points sont en unités homogènes (x multiplié par l'aspect, comme y), `size` est la
     taille de main dans les mêmes unités.
@@ -86,6 +92,10 @@ class ScrollTracker:
         self._last: tuple[float, float] | None = None  # position filtrée déjà convertie
         # Derniers déplacements (|dx|, |dy|), en tailles de main, depuis le verrouillage.
         self._recent: list[tuple[float, float]] = []
+        # Flèches : parcours accumulé sur l'axe (tailles de main, signé) pas encore converti,
+        # et flèches à envoyer pour l'image en cours ("left", "right", "up", "down").
+        self._arrow_rest = 0.0
+        self.keys: list[str] = []
 
     def start(self, point: tuple[float, float], keep_axis: bool = False) -> None:
         """Nouvel ancrage (entrée en défilement)."""
@@ -93,16 +103,22 @@ class ScrollTracker:
         self._filtered = point
         self._last = point
         self._recent = []
+        self._arrow_rest = 0.0
         if not keep_axis:
             self.axis = None
 
     def resume(self, point: tuple[float, float]) -> None:
         """Reprise après un court trou de posture (pendant exit_grace_ms) : nouvel ancrage
-        (le mouvement fait pendant le trou ne compte pas), axe gardé."""
+        (le mouvement fait pendant le trou ne compte pas), axe et reste des flèches gardés
+        (ce n'est pas une nouvelle entrée)."""
+        rest = self._arrow_rest
         self.start(point, keep_axis=True)
+        self._arrow_rest = rest
 
     def update(self, point: tuple[float, float], size: float) -> tuple[float, float]:
-        """Crans (dx, dy) à émettre pour cette image."""
+        """Crans de molette (dx, dy) à émettre pour cette image ; les flèches de l'image sont
+        dans `self.keys`."""
+        self.keys = []
         if self._anchor is None:
             self.start(point)
             return (0.0, 0.0)
@@ -120,8 +136,15 @@ class ScrollTracker:
         move_y = (self._filtered[1] - self._last[1]) / size
         self._last = self._filtered
         if self._relock(move_x, move_y):
+            self._arrow_rest = 0.0  # changement d'axe : les flèches repartent de zéro
             return (0.0, 0.0)  # basculement d'axe : pas de cran pour cette image
         sign = 1.0 if self.cfg.natural else -1.0
+        if self.axis == AXIS_VERTICAL and self.cfg.vertical_output == "arrows":
+            self.keys = self._arrows(move_y, "down", "up")
+            return (0.0, 0.0)
+        if self.axis == AXIS_HORIZONTAL and self.cfg.horizontal_output == "arrows":
+            self.keys = self._arrows(move_x, "right", "left")
+            return (0.0, 0.0)
         if self.axis == AXIS_VERTICAL:
             # Image : y vers le bas. Main qui monte (move_y < 0), sens naturel : dy < 0.
             return (0.0, sign * move_y * self.cfg.gain)
@@ -130,6 +153,26 @@ class ScrollTracker:
         # Gain propre à l'horizontal : dans un tableur, un cran horizontal déplace moins de
         # colonnes qu'un cran vertical de lignes (test réel du 2026-12-22).
         return (-sign * move_x * self.cfg.gain_horizontal, 0.0)
+
+    def _arrows(self, move: float, key_if_negative: str, key_if_positive: str) -> list[str]:
+        """Accumule le déplacement sur l'axe et renvoie les flèches à presser : une par
+        `arrow_step` parcouru. `move` < 0 = main vers le haut (vertical) ou vers la gauche
+        (horizontal). Sens naturel, comme le contenu qui suit la main : main vers la gauche
+        -> flèche droite (diapositive suivante), main vers le haut -> flèche bas. Inversé si
+        natural est faux."""
+        if not self.cfg.natural:
+            key_if_negative, key_if_positive = key_if_positive, key_if_negative
+        self._arrow_rest += move
+        keys = []
+        step = self.cfg.arrow_step
+        tolerance = 1e-9  # erreurs d'arrondi : 5 x 0,05 doit faire une flèche de 0,25
+        while self._arrow_rest <= -step + tolerance:
+            keys.append(key_if_negative)
+            self._arrow_rest += step
+        while self._arrow_rest >= step - tolerance:
+            keys.append(key_if_positive)
+            self._arrow_rest -= step
+        return keys
 
     def _relock(self, move_x: float, move_y: float) -> bool:
         """Ajoute le déplacement à la fenêtre glissante et bascule d'axe si l'autre axe y

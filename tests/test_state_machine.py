@@ -40,6 +40,7 @@ from airdesk.interpretation.state_machine import (
     Click,
     ClickAt,
     GestureStateMachine,
+    KeyPress,
     Move,
     MoveTo,
     Press,
@@ -1355,3 +1356,43 @@ def test_lowered_hand_during_scroll_then_rest_ms_outside_goes_idle():
         m.update(t, OPEN, low)
     assert m.state == State.IDLE
     assert t - exit_ms >= 500
+
+
+# --- Défilement horizontal par flèches (défaut) ------------------------------------------------
+
+
+def test_horizontal_stroke_sends_arrows_and_vertical_stays_on_the_wheel():
+    """Défaut : trait horizontal vers la gauche -> flèches droite ; trait vertical -> crans
+    de molette, aucune flèche."""
+    m = scroll_machine(exit_grace_ms=0)
+    t = enter_scroll(m, activate(m))
+    events = []
+    for i in range(1, 26):  # 0,25 d'image vers la gauche = 1,25 taille de main
+        events += m.update(t, TWO, (0.5 - 0.01 * i, 0.5))
+        t += 33
+    keys = only(events, KeyPress)
+    assert keys and all(k.key == "right" for k in keys)
+    assert only(events, Scroll) == []
+    assert m.scroll_key in ("", "right", "right+right")
+
+    m2 = scroll_machine(exit_grace_ms=0)
+    t = enter_scroll(m2, activate(m2))
+    events = []
+    for i in range(1, 26):
+        events += m2.update(t, TWO, (0.5, 0.5 - 0.01 * i))
+        t += 33
+    assert only(events, KeyPress) == []
+    assert only(events, Scroll) != []
+
+
+def test_no_arrow_during_the_block_after_the_scroll():
+    """Après la sortie (main ouverte), la main qui part sur le côté ne fait ni flèche ni
+    pincement pendant post_exit_block_ms."""
+    m = scroll_machine(exit_grace_ms=0, post_exit_block_ms=400)
+    t = enter_scroll(m, activate(m))
+    m.update(t, OPEN, P)
+    assert m.state == State.ACTIVE
+    events = []
+    for i in range(1, 12):
+        events += m.update(t + 33 * i, OPEN, (0.5 - 0.02 * i, 0.5))
+    assert only(events, (KeyPress, Scroll, ClickAt, PressAt)) == []

@@ -1,4 +1,5 @@
-"""Pilotage de la vraie souris avec pynput (Windows, macOS, Linux X11).
+"""Pilotage de la vraie souris (et des flèches du clavier) avec pynput (Windows, macOS,
+Linux X11).
 
 - macOS : autoriser le terminal (ou l'éditeur) dans
   Réglages Système > Confidentialité et sécurité > Accessibilité.
@@ -7,6 +8,8 @@
 
 from __future__ import annotations
 
+from pynput.keyboard import Controller as KeyboardController
+from pynput.keyboard import Key
 from pynput.mouse import Button, Controller
 
 from airdesk.actuator import wheel_windows
@@ -15,16 +18,25 @@ from airdesk.actuator.screen import ScreenRect
 
 # Boutons de la machine à états -> boutons de pynput.
 BUTTONS = {"left": Button.left, "right": Button.right}
+# Flèches de la machine à états (défilement par flèches) -> touches de pynput.
+ARROW_KEYS = {"left": Key.left, "right": Key.right, "up": Key.up, "down": Key.down}
 
 
 class MouseActuator(Actuator):
     def __init__(self, pixels_per_frame_width: float, screen: ScreenRect | None = None):
         super().__init__(pixels_per_frame_width, screen)
         self._mouse = Controller()
+        self._keyboard = KeyboardController()
         # Molette haute résolution par SendInput sous Windows (fractions de cran) ; sinon
         # pynput, par crans entiers (l'accumulateur de Actuator.scroll garde les fractions).
         self._high_resolution = wheel_windows.available()
         self.wheel_resolution = wheel_windows.WHEEL_DELTA if self._high_resolution else 1
+
+    def key(self, name: str) -> None:
+        # PowerPoint en diaporama et Canva ignorent la molette horizontale mais suivent les
+        # flèches : défilement horizontal par flèches (scroll.horizontal_output).
+        self._keyboard.press(ARROW_KEYS[name])
+        self._keyboard.release(ARROW_KEYS[name])
 
     def wheel(self, units_x: int, units_y: int) -> None:
         if self._high_resolution:

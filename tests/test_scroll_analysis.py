@@ -13,6 +13,7 @@ from airdesk.scroll_analysis import (
     base_label,
     expected_notch_sign,
     follows_hand,
+    key_follows_hand,
     posture_separations,
     replay_take,
     score_notch,
@@ -160,3 +161,26 @@ def test_replay_with_the_one_euro_filter_like_the_live_app():
     assert r.episodes == 1
     assert r.hand_direction_wrong == 0
     assert r.correct_axis > 0 and r.wrong_axis == 0
+
+
+def test_horizontal_take_counts_arrows_with_the_default_outputs():
+    """Défaut : horizontal aux flèches. Main vers la gauche pendant 1,5 s : flèches droite
+    seulement, dans le sens de la main, aucun cran de molette horizontal."""
+    samples = take("defil_horizontal_main_droite", [(TWO_EXT, 0.9, 0.9, 0.5)] * 60)
+    for i in range(len(samples)):
+        x = 0.6 if i < 8 else 0.6 - 0.004 * (i - 8)  # immobile, puis vers la gauche
+        samples[i] = ScrollSample(samples[i].sample, (x, 0.5), SIZE, 0.3)
+    r = replay_take("defil_horizontal_main_droite", samples, CFG.pinch, CFG.fingers,
+                    CFG.scroll)
+    assert r.arrows.get("right", 0) >= 3
+    assert "left" not in r.arrows
+    assert r.arrow_direction_wrong == 0
+    assert r.notches_x == 0.0
+
+
+def test_key_follows_hand():
+    assert key_follows_hand("right", (-0.01, 0.0), natural=True) is True
+    assert key_follows_hand("left", (-0.01, 0.0), natural=True) is False
+    assert key_follows_hand("down", (0.0, -0.01), natural=True) is True
+    assert key_follows_hand("left", (-0.01, 0.0), natural=False) is True
+    assert key_follows_hand("right", (0.0, -0.01), natural=True) is None

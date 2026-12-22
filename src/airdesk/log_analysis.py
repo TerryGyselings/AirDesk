@@ -9,7 +9,7 @@ import csv
 import json
 import math
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from airdesk.interpretation.pinch_rules import BLOCK_CLOSING
@@ -53,6 +53,7 @@ class Row:
     scroll_dx: float = 0.0  # crans émis à cette image
     scroll_dy: float = 0.0
     scroll_axis: str = ""  # v, h ou vide
+    scroll_key: str = ""  # flèches envoyées (« right », « left+left »...)
 
 
 def optional_float(record: dict, name: str) -> float | None:
@@ -113,6 +114,7 @@ def read_log(path: Path) -> list[Row]:
                     scroll_dx=optional_float(record, "scroll_dx") or 0.0,
                     scroll_dy=optional_float(record, "scroll_dy") or 0.0,
                     scroll_axis=record.get("scroll_axis") or "",
+                    scroll_key=record.get("scroll_key") or "",
                 )
             )
     return rows
@@ -998,6 +1000,7 @@ class ScrollEpisode:
     notches_x: float  # crans cumulés (signés)
     notches_y: float
     first_notch_ms: int | None  # délai entrée -> premier cran émis (None : aucun cran)
+    keys: list[str] = field(default_factory=list)  # flèches envoyées pendant l'épisode
 
     @property
     def duration_ms(self) -> int:
@@ -1015,6 +1018,10 @@ def scroll_episodes(rows: list[Row]) -> list[ScrollEpisode]:
             current.end_ms = row.timestamp_ms
             if row.scroll_axis:
                 current.axis = row.scroll_axis
+            if row.scroll_key:
+                current.keys += row.scroll_key.split("+")
+                if current.first_notch_ms is None:
+                    current.first_notch_ms = row.timestamp_ms - current.start_ms
             if row.scroll_dx or row.scroll_dy:
                 current.notches_x += row.scroll_dx
                 current.notches_y += row.scroll_dy

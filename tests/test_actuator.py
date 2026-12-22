@@ -9,6 +9,7 @@ from airdesk.actuator.screen import ScreenRect
 from airdesk.interpretation.state_machine import (
     Click,
     ClickAt,
+    KeyPress,
     MoveTo,
     Press,
     PressAt,
@@ -133,3 +134,28 @@ def test_windows_wheel_input_structure():
     right = wheel_windows.wheel_input(120, horizontal=True)
     assert right.u.mi.dwFlags == wheel_windows.MOUSEEVENTF_HWHEEL
     assert right.u.mi.mouseData == 120
+
+
+
+# --- Flèches du clavier (défilement horizontal par défaut) -------------------------------------
+
+
+class KeyRecorder(RecordingActuator):
+    def key(self, name):
+        self.calls.append(("key", name))
+
+
+def test_key_press_is_sent_to_the_keyboard():
+    a = KeyRecorder()
+    a.apply(KeyPress("right"))
+    a.apply(KeyPress("down"))
+    assert a.calls == [("key", "right"), ("key", "down")]
+
+
+def test_dry_run_prints_the_simulated_arrow(capsys):
+    a = DryRunActuator(1000)
+    a.apply(KeyPress("right"))
+    a.apply(KeyPress("left"))
+    out = capsys.readouterr().out
+    assert "[simulation] flèche droite" in out
+    assert "[simulation] flèche gauche" in out

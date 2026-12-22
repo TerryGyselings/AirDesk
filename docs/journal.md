@@ -1254,3 +1254,51 @@ est validé :
 
 Branche `defilement-deux-doigts` fusionnée dans `main`. Étape suivante prévue : la vue des
 fenêtres.
+
+## 2026-12-22 — Défilement horizontal par flèches du clavier
+
+Branche `defilement-fleches`. Constat lors d'un test réel : dans **PowerPoint en diaporama**
+et dans **Canva**, le défilement à deux doigts ne faisait rien (molette ignorée), alors que
+les flèches du clavier fonctionnent.
+
+**Décision** : vertical à la molette (inchangé), horizontal aux flèches, par défaut.
+
+- Réglages par axe `scroll.vertical_output` et `scroll.horizontal_output` (`wheel` ou
+  `arrows`), validés ; défaut wheel / arrows.
+- En flèches, la posture et le suivi sont les mêmes (ancrage, bande morte, verrouillage et
+  changement d'axe, débrayage main ouverte, blocage après sortie). Une pression de flèche
+  est envoyée chaque fois que le parcours sur l'axe verrouillé atteint `arrow_step`
+  (0,25 taille de main).
+- Accumulateur : le reste est gardé entre les images, et remis à zéro à chaque entrée en
+  défilement et à chaque changement d'axe. Il est gardé lors d'un court trou de posture, qui
+  n'est pas une nouvelle entrée. Une tolérance d'arrondi est ajoutée : 5 × 0,05 doit faire
+  une flèche.
+- Sens naturel : main vers la gauche → Right (diapositive suivante), vers la droite → Left ;
+  en vertical, main vers le haut → Down, vers le bas → Up. Inversé si `natural: false`.
+  `gain_horizontal` ne sert qu'en molette.
+- Touches envoyées par pynput (`Key.left`, …). Simulation : « [simulation] flèche droite ».
+  Nouvel événement `KeyPress` et nouvelle colonne de log `scroll_key`. `analyse_log.py`
+  liste les flèches de chaque épisode.
+
+**Effets de bord des flèches** : dans un tableur, elles déplacent la cellule active ; dans
+un champ de texte, le curseur de saisie. Pour revenir à la molette horizontale :
+`horizontal_output: wheel`.
+
+**Rejeu v6** (`analyse_defilement.py`, nouvelle colonne « flèches ») :
+
+- vertical inchangé : mêmes crans, sens par rapport à la main 100 %, même sens par rapport
+  au métronome. Seul `defil_vertical_profil_main_droite` passe de 199/201 à 199/199 sur le
+  bon axe : ses 2 crans horizontaux parasites ne sont plus de la molette, et restent sous
+  `arrow_step` ;
+- flèches par séquence horizontale, toutes dans le sens de la main (100 %) :
+
+| séquence | main droite | main gauche |
+|---|---|---|
+| `defil_horizontal` | D39 G43 | D70 G63 |
+| `defil_horizontal_profil` | D54 G61 | D47 G47 |
+| `defil_lent` (moitié horizontale) | D2 G2 | D8 G11 |
+
+- négatifs : 0 cran, 0 flèche.
+
+Le délai « premier cran » ne compte que la molette : les séquences horizontales n'y
+figurent plus (n = 11 au lieu de 13).

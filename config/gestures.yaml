@@ -260,7 +260,21 @@ scroll:
   # Gain de l'axe horizontal (gain ci-dessus = vertical). Tableur (log 17-46-38) : à trait
   # égal, autant de crans (environ 20), mais un cran horizontal déplace moins de colonnes
   # qu'un cran vertical de lignes -> 1,5 x gain.
+  # Gain de l'axe horizontal en molette seulement (horizontal_output: wheel).
   gain_horizontal: 9.0
+  # Sortie de chaque axe : wheel (molette) ou arrows (flèches du clavier).
+  # Test réel : dans PowerPoint en diaporama et dans Canva, la molette est ignorée, les
+  # flèches fonctionnent -> vertical molette, horizontal flèches (2026-12-22).
+  # Effets de bord des flèches : dans un tableur, elles déplacent la cellule active ; dans un
+  # champ de texte, le curseur de saisie. Pour revenir à la molette horizontale :
+  # horizontal_output: wheel (ici ou dans config/local.yaml).
+  vertical_output: wheel
+  horizontal_output: arrows
+  # En flèches : une pression chaque fois que le parcours sur l'axe atteint arrow_step
+  # (tailles de main) ; reste gardé, remis à zéro à chaque entrée et changement d'axe. Sens
+  # naturel : main vers la gauche -> flèche droite (diapositive suivante), main vers le
+  # haut -> flèche bas.
+  arrow_step: 0.25
   # Sens naturel : le contenu suit la main (main qui monte -> contenu qui monte).
   natural: true
   # Axe (vertical / horizontal) choisi au-delà de ce déplacement. v6 : 0,15 -> 0,10 (premier

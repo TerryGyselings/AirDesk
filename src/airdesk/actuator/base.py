@@ -7,6 +7,7 @@ from airdesk.interpretation.state_machine import (
     Click,
     ClickAt,
     Event,
+    KeyPress,
     Move,
     MoveTo,
     Press,
@@ -17,6 +18,8 @@ from airdesk.interpretation.state_machine import (
 
 # Libellés du mode simulation.
 BUTTON_NAMES = {"left": "gauche", "right": "droit"}
+ARROW_NAMES = {"left": "flèche gauche", "right": "flèche droite", "up": "flèche haut",
+               "down": "flèche bas"}
 
 
 class Actuator:
@@ -78,6 +81,8 @@ class Actuator:
             self.press_at(x, y)
         elif isinstance(event, Scroll):
             self.scroll(event.dx, event.dy)
+        elif isinstance(event, KeyPress):
+            self.key(event.key)
 
     def scroll(self, dx_notches: float, dy_notches: float) -> None:
         """Crans réels -> unités entières de molette, avec accumulateur : 0,3 + 0,3 + 0,3 +
@@ -128,6 +133,10 @@ class Actuator:
         x > 0 = droite)."""
         raise NotImplementedError
 
+    def key(self, name: str) -> None:
+        """Pression (appui + relâchement) d'une flèche : "left", "right", "up", "down"."""
+        raise NotImplementedError
+
 
 def whole_units(value: float) -> int:
     """Partie entière vers zéro (le reste garde le signe), avec une tolérance pour les
@@ -171,6 +180,9 @@ class DryRunActuator(Actuator):
 
     def press_at(self, x_px: int, y_px: int) -> None:
         print(f"[simulation] bouton gauche enfoncé en ({x_px}, {y_px}) : début du glisser")
+
+    def key(self, name: str) -> None:
+        print(f"[simulation] {ARROW_NAMES.get(name, name)}")
 
     def wheel(self, units_x: int, units_y: int) -> None:
         # Simulation en crans entiers (wheel_resolution = 1) : une ligne par cran cumulé.

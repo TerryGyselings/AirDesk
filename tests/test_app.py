@@ -319,3 +319,40 @@ def test_two_finger_scroll_in_the_main_loop(fake_system, monkeypatch, capsys):
     assert result.returncode == 0, result.stderr
     assert "Défilements : 1" in result.stdout
     assert "délai entrée -> premier cran" in result.stdout
+
+
+# --- Scénario mixte : trait vertical -> molette, trait horizontal -> flèches -----------------
+# (posture, décalage x, décalage y) ; entre les deux traits, main ouverte (débrayage).
+MIXED_SCENARIO = (
+    [("ouverte", 0.0, 0.0)] * 20
+    + [("deux", 0.0, 0.0)] * 8
+    + [("deux", 0.0, -0.008 * i) for i in range(1, 21)]  # trait vertical vers le haut
+    + [("ouverte", 0.0, -0.16)] * 20
+    + [("deux", 0.0, -0.16)] * 8
+    + [("deux", -0.008 * i, -0.16) for i in range(1, 26)]  # trait horizontal vers la gauche
+    + [("ouverte", -0.2, -0.16)] * 10
+)
+
+
+class FakeMixedTracker(FakeScrollTracker):
+    def detect(self, rgb, timestamp_ms, max_hands=None):
+        posture, dx, dy = MIXED_SCENARIO[self.frame]
+        self.frame += 1
+        return [Hand(landmarks(posture, dx=dx, dy=dy), "Left", 0.95)]
+
+
+def test_vertical_wheel_and_horizontal_arrows_in_the_main_loop(fake_system, monkeypatch,
+                                                                 capsys):
+    monkeypatch.setattr(app, "HandTracker", FakeMixedTracker)
+    monkeypatch.setattr(FakeCamera, "frame_count", len(MIXED_SCENARIO))
+    app.run(dry_run=True, show_preview=False, log=True, hand_side="right")
+    out = capsys.readouterr().out
+    assert "Défilement à deux doigts : vertical molette, horizontal flèches" in out
+    assert "[simulation] défilement vertical" in out  # trait vertical : molette
+    assert "[simulation] flèche droite" in out  # main vers la gauche : diapositive suivante
+    assert "flèche gauche" not in out
+    assert "défilement horizontal" not in out  # pas de molette horizontale
+    with open(list(fake_system.glob("*.csv"))[0], encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    keys = [r["scroll_key"] for r in rows if r["scroll_key"]]
+    assert keys and all(set(k.split("+")) == {"right"} for k in keys)

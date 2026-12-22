@@ -33,6 +33,23 @@ from airdesk.scroll_analysis import (
     replay_all,
 )
 
+ARROW_LETTERS = {"right": "D", "left": "G", "up": "H", "down": "B"}
+
+
+def arrows_cell(r) -> str:
+    """« D7 G1 (sens 88 %) » : flèches par touche, et part dans le sens de la main."""
+    if not r.arrows:
+        return "-"
+    parts = []
+    for key in ("right", "left", "up", "down"):
+        if key in r.arrows:
+            parts.append(f"{ARROW_LETTERS[key]}{r.arrows[key]}")
+    text = " ".join(parts)
+    text += f" (sens {percent(r.arrow_direction_ok, r.arrow_direction_wrong)})"
+    if r.arrows_unexpected:
+        text += f", {r.arrows_unexpected} inattendue(s)"
+    return text
+
 
 def percent(ok: float, wrong: float) -> str:
     if ok + wrong == 0:
@@ -83,10 +100,11 @@ def main() -> None:
     print()
     print("2. REJEU DE LA MACHINE (point suivi filtré comme en direct)")
     print(f"  {'séquence':<42} {'épis.':>5} {'bon axe':>11} {'sens/main':>9} "
-          f"{'sens/métr.':>10} {'inattendus':>10} {'gestes':>6}")
+          f"{'sens/métr.':>10} {'inattendus':>10} {'gestes':>6}  flèches")
     first_delays = []
     later_delays = []
     false_scroll = 0.0
+    false_arrows = 0
     false_gestures = 0
     filter_cfg = cfg.filter.for_mode(cfg.pointer.mode)
     for r in replay_all(samples, cfg.pinch, cfg.fingers, cfg.scroll, filter_cfg):
@@ -96,22 +114,27 @@ def main() -> None:
         print(f"  {r.label:<42} {r.episodes:>5} {axis:>11} "
               f"{percent(r.hand_direction_ok, r.hand_direction_wrong):>9} "
               f"{percent(r.cue_direction_ok, r.cue_direction_wrong):>10} "
-              f"{r.unexpected:>10.1f} {len(r.gestures):>6}")
+              f"{r.unexpected:>10.1f} {len(r.gestures):>6}  {arrows_cell(r)}")
         if base in POSITIVE_SEQUENCES or base in MIXED_SEQUENCES:
             if r.first_entry_delay is not None:
                 first_delays.append(r.first_entry_delay)
             later_delays += r.later_entry_delays
         if base in NEGATIVE_SEQUENCES:
             false_scroll += r.unexpected
+            false_arrows += r.arrows_unexpected
             if base != "trois_doigts_glisser":
                 false_gestures += len(r.gestures)
     print()
     print("  sens/main : le cran suit-il le déplacement réel de la main sur la même image ;")
+    print("  flèches : D droite, G gauche, H haut, B bas ; sens = dans le sens de la main "
+          f"(réglage : vertical {sc.vertical_output}, horizontal {sc.horizontal_output}, "
+          f"une flèche par {sc.arrow_step} taille de main).")
     print(f"  sens/métr. : comparé au métronome décalé de {CUE_REACTION_MS} ms (temps de "
           "réaction) ; inclut les écarts de l'utilisateur à la consigne.")
     print_delays("1re entrée de chaque séquence", first_delays)
     print_delays("entrées suivantes (débrayages, reprises)", later_delays)
-    print(f"  Crans émis sur les négatifs : {false_scroll:.1f} ; gestes sur les négatifs "
+    print(f"  Crans émis sur les négatifs : {false_scroll:.1f} ; flèches : {false_arrows} ; "
+          f"gestes sur les négatifs "
           f"(hors glisser voulu) : {false_gestures}")
     print("  Débrayages : la colonne « inattendus » compte les crans émis pendant le retour "
           "(saut) ; elle doit rester proche de 0.")

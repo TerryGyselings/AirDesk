@@ -255,6 +255,16 @@ ne court pas pendant le défilement : un trait qui finit en bas de l'image ne me
 veille. L'axe horizontal a son propre gain (`gain_horizontal`, 1,5 fois `gain`) : dans un
 tableur, un cran horizontal déplace moins de colonnes qu'un cran vertical de lignes.
 
+**Vertical à la molette, horizontal aux flèches** (par défaut ; démarrage : « Défilement à
+deux doigts : vertical molette, horizontal flèches »). PowerPoint en diaporama et Canva
+ignorent la molette mais suivent les flèches du clavier. En flèches, une pression par
+`arrow_step` (0,25 taille de main) de parcours : main vers la gauche → flèche droite
+(diapositive suivante), main vers la droite → flèche gauche. **Effets de bord** : dans un
+tableur, les flèches déplacent la cellule active (au lieu de faire défiler la feuille) ;
+dans un champ de texte, elles déplacent le curseur de saisie. Pour revenir à la molette
+horizontale : `scroll.horizontal_output: wheel` (dans `config/local.yaml`, par exemple).
+Le vertical peut aussi passer aux flèches (`vertical_output: arrows`).
+
 Sens naturel (`natural` : main vers le haut = contenu qui monte), axe
 choisi au premier mouvement net (`axis_lock_distance`) et changé si la main part franchement
 dans l'autre direction (`relock_ratio`), et **le curseur suit toujours la main**

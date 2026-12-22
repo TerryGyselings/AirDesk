@@ -98,6 +98,8 @@ COLUMNS = (
         "scroll_dx",  # crans émis à cette image (x > 0 = droite)
         "scroll_dy",  # crans émis à cette image (y > 0 = haut)
         "scroll_axis",  # axe verrouillé : v, h, ou vide
+        # Flèches envoyées à cette image (défilement par flèches) : right, left+left...
+        "scroll_key",
     ]
 )
 
@@ -252,6 +254,7 @@ class SessionLog:
         scroll_dx: float = 0.0,
         scroll_dy: float = 0.0,
         scroll_axis: str = "",
+        scroll_key: str = "",
     ) -> None:
         """Une ligne par image. `features` vaut None quand aucune main n'est visible.
 
@@ -291,6 +294,7 @@ class SessionLog:
         row.append(f"{scroll_dx:.3f}" if scroll_dx else "")
         row.append(f"{scroll_dy:.3f}" if scroll_dy else "")
         row.append(scroll_axis)
+        row.append(scroll_key)
         self._writer.writerow(row)
 
     def __exit__(self, *exc) -> None:

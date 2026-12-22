@@ -411,8 +411,11 @@ def print_scrolls(rows) -> None:
     for e in episodes:
         axis = {"v": "vertical", "h": "horizontal"}.get(e.axis, "aucun cran")
         first = "-" if e.first_notch_ms is None else f"{e.first_notch_ms} ms"
+        keys = ""
+        if e.keys:
+            keys = ", flèches " + " ".join(f"{k} x{e.keys.count(k)}" for k in sorted(set(e.keys)))
         print(f"  {e.start_ms:>8} ms : {e.duration_ms:>5} ms, {axis:<10}, crans x "
-              f"{e.notches_x:+6.1f} y {e.notches_y:+6.1f}, premier cran après {first}")
+              f"{e.notches_x:+6.1f} y {e.notches_y:+6.1f}{keys}, premier cran après {first}")
         if e.first_notch_ms is not None:
             delays.append(e.first_notch_ms)
     if delays:
