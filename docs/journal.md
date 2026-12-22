@@ -969,3 +969,16 @@ Tests :
 Les rejeux des logs de novembre désactivent l'appui long par défaut : ils testent la
 séparation des tapes. Sans `release_rise`, des tapes fusionnées de plus de 450 ms y
 ajouteraient un clic de complément ; en service, `release_rise` les sépare.
+
+## 2026-12-22 — Souris validée en usage réel le 22/12/2026
+
+Test réel de la souris avec le vocabulaire à trois pincements (logs `2026-12-22_16-28-17`
+et `2026-12-22_16-29-36`) :
+
+- 77 clics ;
+- 13 glisser, tous relâchés ;
+- reprise de main par la main dominante sans clignotement ;
+- aucun double-clic involontaire.
+
+Branche `vocabulaire-trois-pincements` fusionnée dans `main`. Étapes suivantes prévues :
+défilement et vue des fenêtres.
