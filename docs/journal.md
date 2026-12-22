@@ -1374,3 +1374,13 @@ La main de profil commence le trait de travers : l'axe se verrouille d'abord en 
 puis bascule. C'est le cas « relock avant la flèche », gardé volontairement. Le supprimer
 (par exemple, aucune molette avant que le trait ait choisi entre flèche et molette) serait
 une autre décision.
+
+## 2026-12-22 — Flèches horizontales validées en usage réel le 22/12/2026
+
+Test réel dans PowerPoint (diaporama) et Canva (logs `2026-12-22_18-38-35` et
+`2026-12-22_18-43-34`) :
+
+- 92 flèches, toujours une par trait ;
+- vertical à la molette inchangé.
+
+Branche `defilement-fleches` fusionnée dans `main`.
