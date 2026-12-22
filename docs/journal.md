@@ -1166,3 +1166,35 @@ prudence) :
 
 Un enregistrement dédié au joystick (tenir un décalage, le faire varier) sera nécessaire
 pour régler le gain et l'exposant.
+
+## 2026-12-22 (suite) — Mode joystick retiré : défilement façon pavé tactile seul
+
+**Décision de l'utilisateur** : le mode joystick (entrée précédente), essayé puis abandonné,
+est retiré complètement. On garde le mode pavé tactile.
+
+Retirés :
+
+- `joystick_rate` et la branche joystick de `ScrollTracker` (`resume()` ne sert plus qu'au
+  nouvel ancrage du pavé tactile) ;
+- les réglages `mode`, `joystick_dead_zone`, `joystick_gain`, `joystick_exponent` et
+  `joystick_max_rate`. Ils rejoignent la liste des réglages supprimés de `config.py` : un
+  ancien `local.yaml` qui les contient affiche un avertissement au lieu de planter ;
+- l'option `--scroll-mode` (`app.py`, `__main__.py`, `analyse_defilement.py`) et
+  `apply_scroll_mode_override` ;
+- les tests du joystick et son scénario dans `tests/test_app.py`.
+
+`REMOVED_SETTINGS` devient propre à chaque section : `mode` n'est supprimé que dans
+`scroll`, `pointer.mode` reste un vrai réglage (test).
+
+Gardés :
+
+- le curseur qui suit toujours la main (`freeze_cursor: false`), avec le scénario pavé
+  tactile de `tests/test_app.py` qui le vérifie ;
+- le code figé / absorb / jump derrière `freeze_cursor: true`.
+
+**Usage** : pour enchaîner des traits dans le même sens, ouvrir la main pour revenir, puis
+reprendre la posture. Garder la posture en revenant fait défiler en arrière (c'est ce que le
+test réel montrait : épisodes mélangeant les deux sens).
+
+**Vérification** : `analyse_defilement.py` sur `2026-12-22_16-59-41.csv` redonne exactement
+le rejeu pavé tactile précédent (0 cran sur les négatifs, mêmes chiffres ligne par ligne).

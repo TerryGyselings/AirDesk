@@ -8,7 +8,6 @@ from airdesk.config import (
     ZoneConfig,
     apply_cli_overrides,
     apply_hand_override,
-    apply_scroll_mode_override,
     load_config,
     merge_settings,
     read_yaml,
@@ -198,7 +197,6 @@ def test_scroll_section_is_read_and_merged(tmp_path):
 def test_project_scroll_settings_are_valid():
     scroll = load_config(local_path=None).scroll
     assert scroll.enabled
-    assert scroll.mode == "joystick"
     assert scroll.freeze_cursor is False  # le curseur suit toujours la main
     assert scroll.exit_cursor == "absorb"
     assert scroll.dead_zone < scroll.axis_lock_distance
@@ -210,19 +208,27 @@ def test_project_scroll_settings_are_valid():
     ({"dead_zone": 0.2, "axis_lock_distance": 0.15}, "dead_zone"),
     ({"exit_cursor": "glisse"}, "exit_cursor"),
     ({"absorb_ratio": 1.5}, "absorb_ratio"),
-    ({"mode": "molette"}, "scroll.mode"),
-    ({"joystick_exponent": 0}, "joystick_exponent"),
-    ({"joystick_max_rate": -1}, "joystick_max_rate"),
 ])
 def test_invalid_scroll_settings_are_rejected_in_french(tmp_path, settings, message):
     main = write_yaml(tmp_path / "gestures.yaml", {"scroll": settings})
     with pytest.raises(ValueError, match=message):
         load_config(main, local_path=None)
+def test_removed_joystick_settings_are_ignored_with_a_warning(tmp_path, capsys):
+    """Mode joystick abandonné (2026-12-22) : un ancien local.yaml qui en contient les
+    réglages ne fait pas planter AirDesk, il prévient."""
+    main = write_yaml(tmp_path / "gestures.yaml", {"scroll": {"gain": 6.0}})
+    local = write_yaml(tmp_path / "local.yaml",
+                       {"scroll": {"mode": "joystick", "joystick_gain": 40,
+                                   "joystick_dead_zone": 0.06, "joystick_exponent": 1.5,
+                                   "joystick_max_rate": 30, "natural": False}})
+    scroll = load_config(main, local_path=local).scroll
+    assert scroll.natural is False  # les autres réglages sont bien lus
+    out = capsys.readouterr().out
+    assert "scroll.mode ignoré" in out
+    assert "scroll.joystick_gain ignoré" in out
 
 
-def test_scroll_mode_option_overrides_the_files():
-    scroll = load_config(local_path=None).scroll
-    assert apply_scroll_mode_override(scroll, "touchpad").mode == "touchpad"
-    assert apply_scroll_mode_override(scroll, None).mode == scroll.mode
-    with pytest.raises(ValueError, match="scroll.mode"):
-        apply_scroll_mode_override(scroll, "molette")
+def test_removed_settings_are_specific_to_their_section(tmp_path):
+    """« mode » n'est supprimé que dans scroll : pointer.mode reste un vrai réglage."""
+    main = write_yaml(tmp_path / "gestures.yaml", {"pointer": {"mode": "relative"}})
+    assert load_config(main, local_path=None).pointer.mode == "relative"

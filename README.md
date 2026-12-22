@@ -240,17 +240,15 @@ l'état actif après `enter_frames` images de posture stable, **main lente**
 on sort en quittant la posture (`exit_grace_ms`) ou dès que le pouce touche l'index ou le
 majeur (pouce + index + majeur = pincement à trois doigts = **glisser**).
 
-Deux modes (`scroll.mode`, ou `airdesk --scroll-mode joystick|touchpad`) :
+Le contenu **suit le déplacement de la main**, comme sur un pavé tactile. **Pour enchaîner
+des traits** dans le même sens : faire le trait en posture deux doigts, puis **ouvrir la
+main pour revenir**, et reprendre la posture. Garder la posture en revenant fait défiler
+**en arrière**. Ne jamais revenir en rapprochant le pouce : pouce + index + majeur, c'est un
+glisser. Pendant `clutch_window_ms` (1,5 s) après une sortie, la condition de vitesse ne
+s'applique pas : on peut revenir vite. La reprise repart d'un nouveau point d'ancrage, sans
+saut.
 
-- **joystick (défaut)** : le point où l'on prend la posture devient le centre. Décaler la
-  main vers le haut (ou le bas, la gauche, la droite) fait défiler **en continu**, d'autant
-  plus vite que le décalage est grand (`joystick_gain`, `joystick_exponent`, plafond
-  `joystick_max_rate`) ; revenir au centre (zone morte `joystick_dead_zone`) arrête. Pas de
-  débrayage à faire ;
-- **touchpad** : le contenu suit le déplacement de la main ; pour continuer dans le même
-  sens, débrayer **main ouverte** (jamais en rapprochant le pouce), revenir, reprendre.
-
-Dans les deux modes : sens naturel (`natural` : main vers le haut = contenu qui monte), axe
+Sens naturel (`natural` : main vers le haut = contenu qui monte), axe
 choisi au premier mouvement net (`axis_lock_distance`) et changé si la main part franchement
 dans l'autre direction (`relock_ratio`), et **le curseur suit toujours la main**
 (`freeze_cursor: false`). Sous Windows, molette haute résolution (`SendInput`, fractions de

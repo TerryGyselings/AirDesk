@@ -18,12 +18,7 @@ import cv2
 from airdesk.actuator import create_actuator, detect_screen
 from airdesk.actuator.system import resolve_double_click_ms
 from airdesk.capture import Camera
-from airdesk.config import (
-    apply_cli_overrides,
-    apply_hand_override,
-    apply_scroll_mode_override,
-    load_config,
-)
+from airdesk.config import apply_cli_overrides, apply_hand_override, load_config
 from airdesk.interpretation import GestureStateMachine, State, compute_features
 from airdesk.interpretation.features import (
     INDEX_TIP,
@@ -117,7 +112,6 @@ def run(
     height: int | None = None,
     log: bool = False,
     hand_side: str | None = None,
-    scroll_mode: str | None = None,
 ) -> None:
     """Lance AirDesk. Les options à None (caméra, `hand_side`) reprennent la valeur des
     fichiers de config."""
@@ -125,8 +119,7 @@ def run(
     # Priorité : ligne de commande > config/local.yaml > défauts.
     camera_cfg = apply_cli_overrides(cfg.camera, camera_index, backend, width, height)
     hand_cfg = apply_hand_override(cfg.hand, hand_side)
-    scroll_cfg = apply_scroll_mode_override(cfg.scroll, scroll_mode)
-    cfg = replace(cfg, camera=camera_cfg, hand=hand_cfg, scroll=scroll_cfg)  # enregistrée
+    cfg = replace(cfg, camera=camera_cfg, hand=hand_cfg)  # config effective, enregistrée
     print(f"Main dominante : {SIDE_NAMES[hand_cfg.preferred]} (option --hand pour changer).")
 
     absolute = cfg.pointer.mode == "absolute"
@@ -152,8 +145,7 @@ def run(
     print(long_press_message(cfg.pinch.long_press_ms, system_double_click_ms))
     if cfg.scroll.enabled:
         cursor = "figé" if cfg.scroll.freeze_cursor else "suit la main"
-        print(f"Défilement à deux doigts : mode {cfg.scroll.mode} (option --scroll-mode), "
-              f"curseur {cursor}")
+        print(f"Défilement à deux doigts (pavé tactile) : curseur {cursor}")
     machine = GestureStateMachine(cfg.engagement, cfg.pinch, cfg.fingers, cfg.pointer,
                                   system_double_click_ms, cfg.scroll)
     selector = HandSelector(cfg.hand.preferred, cfg.hand.max_jump, cfg.engagement.hold_ms)

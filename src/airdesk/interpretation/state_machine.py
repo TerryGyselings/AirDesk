@@ -17,9 +17,9 @@ donc rien ne doit se déclencher tant que l'utilisateur ne l'a pas clairement de
     DÉFILEMENT ──(posture quittée exit_grace_ms, ou pouce au contact)──▶ ACTIF
 
 Défilement (2026-12-22, voir interpretation/scroll.py) : index et majeur tendus, pouce loin.
-Défilement en mode joystick (défaut : le décalage de la main donne une vitesse) ou pavé
-tactile (le contenu suit la main). Le curseur suit TOUJOURS la main (scroll.freeze_cursor
-false). Option freeze_cursor true : curseur figé, puis écart absorbé ou saut à la sortie.
+Défilement façon pavé tactile : le contenu suit le déplacement de la main. Le curseur suit
+TOUJOURS la main (scroll.freeze_cursor false). Option freeze_cursor true : curseur figé,
+puis écart absorbé ou saut à la sortie.
 
 Vocabulaire (2026-12-22) : le geste est reconnu par les doigts qui touchent le pouce, plus
 par la durée ni le déplacement. Le curseur n'est JAMAIS gelé : il suit la main à chaque
@@ -476,7 +476,7 @@ class GestureStateMachine:
         self.state = State.SCROLLING
         self._posture_frames = 0
         self._scroll_exit_ms = None
-        self._scroll_tracker.start(scroll_point, t_ms=t_ms)  # nouvel ancrage : aucun saut
+        self._scroll_tracker.start(scroll_point)  # nouvel ancrage : aucun saut
         self._offset = (0.0, 0.0)  # écart remis à zéro à chaque entrée
         self.entry_block = "defilement"
         return True
@@ -488,8 +488,8 @@ class GestureStateMachine:
         - pouce au contact de l'index ou du majeur : sortie IMMÉDIATE (le contact sera traité
           normalement à l'image suivante, avec toutes ses règles) ;
         - posture quittée : sortie après `exit_grace_ms` ; pendant ce délai rien n'est émis
-          (arrêt immédiat), et si la posture revient, on reprend (ScrollTracker.resume :
-          nouvel ancrage en pavé tactile, même ancre en joystick).
+          (la main revient peut-être en arrière), et si la posture revient, on reprend
+          d'un nouvel ancrage, en gardant l'axe (ScrollTracker.resume).
         """
         self.entry_block = "defilement"
         if index_value < self.pinch.enter or middle_value < self.pinch.middle_enter:
@@ -500,9 +500,9 @@ class GestureStateMachine:
             return t_ms - self._scroll_exit_ms < self.scroll.exit_grace_ms
         if self._scroll_exit_ms is not None:
             self._scroll_exit_ms = None
-            self._scroll_tracker.resume(scroll_point, t_ms)
+            self._scroll_tracker.resume(scroll_point)
             return True
-        dx, dy = self._scroll_tracker.update(scroll_point, scroll_size, t_ms)
+        dx, dy = self._scroll_tracker.update(scroll_point, scroll_size)
         self.scroll_axis = self._scroll_tracker.axis or ""
         if dx != 0 or dy != 0:
             events.append(Scroll(dx, dy))

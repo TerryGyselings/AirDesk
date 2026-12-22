@@ -1,7 +1,5 @@
 """Tests de l'analyse du protocole v6 (scroll_analysis.py), sur des prises synthétiques."""
 
-from dataclasses import replace
-
 from airdesk.config import load_config
 from airdesk.gesture_analysis import Sample, add_closing_speeds
 from airdesk.interpretation.state_machine import Scroll
@@ -22,9 +20,7 @@ from airdesk.scroll_analysis import (
 )
 
 CFG = load_config(local_path=None)
-# Prises synthétiques « pavé tactile » (la main suit le métronome) : rejouées dans ce mode.
-TOUCHPAD = replace(CFG.scroll, mode="touchpad")
-JOYSTICK = replace(CFG.scroll, mode="joystick")
+TOUCHPAD = CFG.scroll  # défilement façon pavé tactile (le seul mode)
 TWO_EXT = (1.1, 1.1, 0.3, 0.3)
 OPEN_EXT = (1.2, 1.2, 1.2, 1.2)
 FIST_EXT = (0.3, 0.3, 0.3, 0.3)
@@ -164,25 +160,3 @@ def test_replay_with_the_one_euro_filter_like_the_live_app():
     assert r.episodes == 1
     assert r.hand_direction_wrong == 0
     assert r.correct_axis > 0 and r.wrong_axis == 0
-
-
-def test_joystick_replay_does_not_scroll_on_negatives():
-    frames_open = follow_cue("haut_bas", 3, ext=OPEN_EXT, speed=0.4)
-    frames_fist = follow_cue("haut_bas", 3, ext=FIST_EXT, thumb=0.3)
-    for label, frames in (("main_ouverte_rapide", frames_open), ("poing", frames_fist)):
-        r = replay_take(label, take(label, frames), CFG.pinch, CFG.fingers, JOYSTICK)
-        assert r.episodes == 0
-        assert r.unexpected == 0
-
-
-def test_joystick_replay_scrolls_while_the_hand_is_held_up():
-    """Deux doigts, la main monte puis reste en haut : défilement continu vers le haut du
-    contenu (sens naturel), tous les crans dans le même sens."""
-    frames = [(TWO_EXT, 0.9, 0.9, 0.5)] * 8
-    frames += [(TWO_EXT, 0.9, 0.9, 0.5 - 0.004 * i) for i in range(1, 16)]
-    frames += [(TWO_EXT, 0.9, 0.9, 0.44)] * 30
-    r = replay_take("defil_vertical_main_droite", take("defil_vertical_main_droite", frames),
-                    CFG.pinch, CFG.fingers, JOYSTICK)
-    assert r.episodes == 1
-    assert r.notches_y < -1.0
-    assert r.notches_x == 0.0

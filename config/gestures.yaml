@@ -207,8 +207,11 @@ hand:
   search_after_lost_frames: 3
 
 scroll:
-  # Défilement à deux doigts, comme sur un pavé tactile (2026-12-22, voir
-  # interpretation/scroll.py). Distances en tailles de main. Seuils RÉGLÉS sur le protocole
+  # Défilement à deux doigts, comme sur un pavé tactile : le contenu suit le déplacement de
+  # la main ; pour enchaîner des traits, ouvrir la main pour revenir (garder la posture en
+  # revenant fait défiler en arrière). Un mode joystick a été essayé puis abandonné le
+  # 2026-12-22 (voir docs/journal.md). Logique : interpretation/scroll.py. Distances en
+  # tailles de main. Seuils RÉGLÉS sur le protocole
   # v6 (2026-12-22, P01, data/datasets/2026-12-22_16-59-41.csv, analyse_defilement.py).
   enabled: true
   # Posture : index et majeur tendus. Main ouverte P5 1,07 ; trois doigts en pincement P5
@@ -243,23 +246,7 @@ scroll:
   # Pas de condition de vitesse pendant ce temps (ms) après une sortie de défilement : le
   # débrayage (on lâche, on revient vite, on reprend) doit rester possible.
   clutch_window_ms: 1500
-  # Mode de défilement (2026-12-22, test réel) :
-  # - joystick (défaut) : le décalage de la main depuis le point d'entrée donne une VITESSE ;
-  #   main tenue décalée = défilement continu, retour dans la zone morte = arrêt. Plus de
-  #   débrayage : en pavé tactile, l'utilisateur gardait la posture pendant le retour, qui
-  #   défilait à l'envers (épisodes mélangeant les deux sens, ex. y+ 23,6 / y- 22,4) ;
-  # - touchpad : le contenu suit le déplacement de la main (réglages gain / dead_zone).
-  # Option --scroll-mode pour comparer sans éditer ce fichier.
-  mode: joystick
-  # Joystick : zone morte autour du point d'entrée (tailles de main), puis crans/s =
-  # joystick_gain x (décalage - zone morte) ^ joystick_exponent, plafonnés à
-  # joystick_max_rate. Crans calculés avec le temps réel entre deux images. Valeurs de
-  # départ (à régler au ressenti) : 0,3 taille de main -> 4,7 crans/s ; 0,6 -> 15,9.
-  joystick_dead_zone: 0.06
-  joystick_gain: 40
-  joystick_exponent: 1.5
-  joystick_max_rate: 30
-  # Pavé tactile : crans de molette par taille de main parcourue (≈ 18 lignes avec 3 lignes par cran sous
+  # Crans de molette par taille de main parcourue (≈ 18 lignes avec 3 lignes par cran sous
   # Windows). À régler au ressenti.
   gain: 6.0
   # Sens naturel : le contenu suit la main (main qui monte -> contenu qui monte).

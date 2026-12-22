@@ -128,19 +128,7 @@ class ScrollConfig:
     # après une sortie de défilement (débrayage).
     max_entry_speed: float = 1.2
     clutch_window_ms: float = 1500
-    # Mode de défilement :
-    # - "joystick" : le décalage de la main depuis le point d'entrée donne une VITESSE de
-    #   défilement (on tient la main décalée, le contenu défile ; on revient, il s'arrête) ;
-    # - "touchpad" : le contenu suit le déplacement de la main (pavé tactile), retour = sens
-    #   inverse, d'où le débrayage.
-    mode: str = "joystick"
-    # Joystick : zone morte autour du point d'entrée (tailles de main), puis
-    # crans/s = joystick_gain x (décalage - zone morte) ^ joystick_exponent, plafonnés.
-    joystick_dead_zone: float = 0.06
-    joystick_gain: float = 40.0
-    joystick_exponent: float = 1.5
-    joystick_max_rate: float = 30.0
-    # Pavé tactile : crans de molette par taille de main parcourue, sens naturel (le contenu
+    # Mouvement : crans de molette par taille de main parcourue, sens naturel (le contenu
     # suit la main), axe verrouillé au-delà de axis_lock_distance, bande morte dead_zone.
     gain: float = 6.0
     natural: bool = True
@@ -164,7 +152,7 @@ class ScrollConfig:
         for name in ("min_finger_extension", "max_folded_extension", "min_thumb_distance",
                      "max_thumb_closing_speed", "max_index_middle_gap", "exit_grace_ms",
                      "max_entry_speed", "clutch_window_ms", "gain", "axis_lock_distance",
-                     "dead_zone", "joystick_dead_zone", "joystick_gain", "joystick_max_rate"):
+                     "dead_zone"):
             if getattr(self, name) < 0:
                 errors.append(f"scroll.{name} doit être positif ou nul")
         if self.enter_frames < 1:
@@ -173,10 +161,6 @@ class ScrollConfig:
             errors.append("scroll.dead_zone doit rester sous scroll.axis_lock_distance")
         if self.relock_ratio != 0 and self.relock_ratio <= 1:
             errors.append("scroll.relock_ratio doit valoir 0 (désactivé) ou plus de 1")
-        if self.mode not in ("joystick", "touchpad"):
-            errors.append(f"scroll.mode inconnu : '{self.mode}' (choix : joystick, touchpad)")
-        if self.joystick_exponent <= 0:
-            errors.append("scroll.joystick_exponent doit être strictement positif")
         if self.exit_cursor not in ("absorb", "jump"):
             errors.append(f"scroll.exit_cursor inconnu : '{self.exit_cursor}' "
                           "(choix : absorb, jump)")
@@ -341,13 +325,19 @@ def load_config(path: Path | None = None, local_path: Path | None = LOCAL_CONFIG
         fingers=FingersConfig(**raw.get("fingers", {})),
         quality=QualityConfig(**raw.get("quality", {})),
         hand=HandConfig(**raw.get("hand", {})),
-        scroll=ScrollConfig(**raw.get("scroll", {})),
+        scroll=ScrollConfig(**known_settings(ScrollConfig, raw.get("scroll", {}), "scroll")),
     )
 
 
-# Réglages supprimés (vocabulaire à trois pincements, 2026-12-22) : encore présents dans un
-# ancien local.yaml, ils sont ignorés avec un avertissement au lieu de faire planter.
-REMOVED_SETTINGS = {"click_mode", "drag_threshold", "drag_catchup_ms"}
+# Réglages supprimés : encore présents dans un ancien local.yaml, ils sont ignorés avec un
+# avertissement au lieu de faire planter.
+REMOVED_SETTINGS = {
+    # Vocabulaire à trois pincements (2026-12-22) : plus de gel ni de rattrapage.
+    "pinch": {"click_mode", "drag_threshold", "drag_catchup_ms"},
+    # Défilement : mode joystick essayé puis abandonné (2026-12-22), pavé tactile seul.
+    "scroll": {"mode", "joystick_dead_zone", "joystick_gain", "joystick_exponent",
+               "joystick_max_rate"},
+}
 
 
 def known_settings(cls, values: dict, section: str) -> dict:
@@ -362,7 +352,7 @@ def known_settings(cls, values: dict, section: str) -> dict:
     for key, value in (values or {}).items():
         if key in names:
             kept[key] = value
-        elif key in REMOVED_SETTINGS:
+        elif key in REMOVED_SETTINGS.get(section, set()):
             print(f"Réglage {section}.{key} ignoré : il n'existe plus (voir docs/journal.md).")
         else:
             kept[key] = value  # dataclass refusera la clé : erreur explicite
@@ -407,14 +397,6 @@ def apply_cli_overrides(
     if height is not None:
         changes["height"] = height
     return replace(camera, **changes)
-
-
-def apply_scroll_mode_override(scroll: ScrollConfig, mode: str | None = None) -> ScrollConfig:
-    """Option --scroll-mode (joystick ou touchpad) : elle prime sur les fichiers ; pratique
-    pour comparer les deux modes sans éditer gestures.yaml."""
-    if mode is None:
-        return scroll
-    return replace(scroll, mode=mode)  # validé par ScrollConfig.__post_init__
 
 
 def apply_hand_override(hand: HandConfig, preferred: str | None = None) -> HandConfig:
