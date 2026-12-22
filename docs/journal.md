@@ -1341,3 +1341,36 @@ sur les négatifs. Le vertical est inchangé.
 Dans `defil_horizontal_profil`, la colonne « bon axe » vaut 1/22 (main droite) et 1/12 (main
 gauche) : après la flèche, la main dérive, l'axe bascule vers le vertical, et ce sont des
 crans de molette verticaux qui sont comptés à tort sur la consigne horizontale.
+
+## 2026-12-22 (suite) — Flèches : axe figé après la flèche du trait
+
+Effet de bord relevé au rejeu (`defil_horizontal_profil`) : après la flèche d'un trait, la
+main dérive, l'axe bascule vers le vertical (relock) et des crans de molette partent.
+
+**Correction** : en mode `arrows_per_stroke`, une fois la flèche de l'épisode envoyée, l'axe
+est figé jusqu'à la sortie du défilement. Il n'y a plus de changement d'axe ni de cran de
+molette. Le changement d'axe reste possible AVANT la flèche (trait qui commence de travers).
+
+Tests :
+
+- flèche puis dérive verticale : aucun cran, l'axe reste horizontal ;
+- trait qui commence vertical puis bascule horizontal avant le seuil : 1 flèche, puis plus
+  rien (ni cran, ni flèche) ;
+- trait vertical seul : identique en mode « une flèche par trait » et en mode
+  `arrow_step`.
+
+Le test qui attendait la molette après une bascule postérieure à la flèche est remplacé :
+c'est le comportement corrigé.
+
+**Rejeu v6** : après la flèche, plus rien ne part (main gauche : 1/12 → 1/10, 2 crans
+postérieurs supprimés). La colonne « bon axe » de `defil_horizontal_profil` reste à 1/22
+(main droite) et 1/10 (main gauche), mais l'ordre des événements montre que **tous les crans
+restants partent AVANT la flèche** :
+
+- main droite : 21 crans verticaux de 344 à environ 1 550 ms, puis la flèche à 1 577 ms ;
+- main gauche : 9 crans avant la flèche à 689 ms.
+
+La main de profil commence le trait de travers : l'axe se verrouille d'abord en vertical,
+puis bascule. C'est le cas « relock avant la flèche », gardé volontairement. Le supprimer
+(par exemple, aucune molette avant que le trait ait choisi entre flèche et molette) serait
+une autre décision.

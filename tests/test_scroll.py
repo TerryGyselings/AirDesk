@@ -487,9 +487,9 @@ def test_natural_false_inverts_the_stroke_arrow():
     assert stroke_keys(horizontal_stroke(-0.6), ScrollConfig(natural=False)) == ["left"]
 
 
-def test_wheel_still_works_after_switching_to_a_wheel_axis():
-    """Flèche envoyée sur l'horizontal, puis la main part franchement vers le haut : l'axe
-    bascule vers le vertical (molette), qui défile normalement."""
+def test_drift_after_the_arrow_sends_no_wheel_notch():
+    """Flèche envoyée sur l'horizontal, puis la main dérive franchement vers le haut : l'axe
+    reste figé (pas de bascule vers le vertical), aucun cran de molette, aucune flèche."""
     tracker = ScrollTracker(ARROWS)
     points = horizontal_stroke(-0.6)
     tracker.start(points[0])
@@ -504,5 +504,41 @@ def test_wheel_still_works_after_switching_to_a_wheel_axis():
         wheel.append(tracker.update((x, y), SIZE))
         keys += tracker.keys
     assert keys == ["right"]
+    assert tracker.axis == AXIS_HORIZONTAL  # axe figé après la flèche
+    assert total(wheel) == (0.0, 0.0)
+
+
+def test_stroke_starting_vertical_then_horizontal_before_the_trigger():
+    """Trait qui commence de travers (vertical) puis part franchement à l'horizontale avant
+    le seuil : bascule vers l'horizontal, 1 flèche, puis plus aucun cran ni flèche."""
+    tracker = ScrollTracker(ARROWS)
+    tracker.start((0.5, 0.5))
+    x, y = 0.5, 0.5
+    keys = []
+    for _ in range(6):  # 0,15 taille de main vers le haut : axe vertical
+        y -= 0.005
+        tracker.update((x, y), SIZE)
     assert tracker.axis == AXIS_VERTICAL
-    assert total(wheel)[1] < 0  # molette verticale, sens naturel
+    after_arrow = []
+    for _ in range(40):  # 1,0 taille de main vers la gauche
+        x -= 0.005
+        out = tracker.update((x, y), SIZE)
+        if keys:
+            after_arrow.append(out)
+        keys += tracker.keys
+    for _ in range(20):  # dérive verticale après la flèche
+        y -= 0.005
+        after_arrow.append(tracker.update((x, y), SIZE))
+        keys += tracker.keys
+    assert keys == ["right"]
+    assert total(after_arrow) == (0.0, 0.0)
+
+
+def test_vertical_alone_is_unchanged_in_stroke_mode():
+    """arrows_per_stroke n'a aucun effet sur un trait vertical à la molette."""
+    points = [(0.5, 0.5 - 0.005 * i) for i in range(41)]
+    _, wheel_stroke, keys = track_keys(points, ARROWS)
+    _, wheel_steps, _ = track_keys(points, STEPS)
+    assert keys == []
+    assert total(wheel_stroke) == total(wheel_steps)
+    assert total(wheel_stroke)[1] < 0

@@ -84,6 +84,9 @@ class ScrollTracker:
       trait ; plus rien ensuite jusqu'à la sortie, même au retour dans l'autre sens. Une
       reprise après un court trou de posture n'est pas un nouveau trait. Test réel : avec une
       flèche par arrow_step, un trait normal (≈ 0,5 taille de main) faisait 2 diapositives.
+      Une fois la flèche envoyée, l'axe est figé jusqu'à la sortie : pas de changement
+      d'axe, aucun cran de molette. Avant la flèche, le changement d'axe reste possible
+      (trait qui commence de travers).
 
     Les points sont en unités homogènes (x multiplié par l'aspect, comme y), `size` est la
     taille de main dans les mêmes unités.
@@ -145,6 +148,11 @@ class ScrollTracker:
         move_x = (self._filtered[0] - self._last[0]) / size
         move_y = (self._filtered[1] - self._last[1]) / size
         self._last = self._filtered
+        if self.cfg.arrows_per_stroke and self._stroke_arrow_sent:
+            # Flèche du trait déjà envoyée : axe figé jusqu'à la sortie, plus rien n'est
+            # émis (rejeu v6 : la main dérivait après la flèche, l'axe basculait vers le
+            # vertical et des crans de molette partaient).
+            return (0.0, 0.0)
         if self._relock(move_x, move_y):
             self._arrow_rest = 0.0  # changement d'axe : les flèches repartent de zéro
             return (0.0, 0.0)  # basculement d'axe : pas de cran pour cette image
