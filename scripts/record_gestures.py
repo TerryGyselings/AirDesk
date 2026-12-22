@@ -4,9 +4,12 @@ Usage (venv activé, depuis la racine du projet) :
 
     python scripts/record_gestures.py --participant P01
     python scripts/record_gestures.py --seconds 5        # séquences plus courtes (essai)
+    python scripts/record_gestures.py --participant P01 --protocol 5   # trois pincements
 
-Une fenêtre guide l'utilisateur à travers 8 séquences de 10 s, chacune précédée d'un compte
-à rebours de 3 s. Chaque image est enregistrée dans data/datasets/AAAA-MM-JJ_HH-MM-SS.csv
+Une fenêtre guide l'utilisateur à travers des séquences de 10 s, chacune précédée d'un compte
+à rebours de 3 s. Protocole 5 (vocabulaire à trois pincements) : 9 séquences avec la main
+droite, une pause pour changer de main, puis les 9 mêmes avec la main gauche (--hands).
+Chaque image est enregistrée dans data/datasets/AAAA-MM-JJ_HH-MM-SS.csv
 avec son étiquette (la séquence en cours), tous les descripteurs et les 21 points de la main
 normalisés (relatifs au poignet, divisés par la taille de la main). Un .json à côté garde les
 réglages et le déroulé. AUCUNE IMAGE n'est enregistrée (RGPD).
@@ -49,8 +52,15 @@ METRONOME_FLASH_MS = 300  # durée d'affichage de « PINCE ! » au début de cha
 # 3 = séquence négative « main_repos_profil » et colonnes palm_width / palm_facing ;
 # 4 = main tournée vers la GAUCHE de l'écran (pivot de l'avant-bras en pointage absolu) :
 #     pincements_repetes_gauche (positif), main_repos_profil_gauche et va_et_vient_gauche
-#     (négatifs) ; colonnes pinch_ratio_3d, closing_speed et closing_speed_3d.
-PROTOCOL_VERSION = 4
+#     (négatifs) ; colonnes pinch_ratio_3d, closing_speed et closing_speed_3d ;
+# 5 = vocabulaire à trois pincements (2026-12-22) : pincements pouce-index, pouce-majeur et
+#     à trois doigts, au centre et en visant la gauche, main droite PUIS main gauche
+#     (étiquettes suffixées _main_droite / _main_gauche) ; colonnes hand_side,
+#     pinch_middle, pinch_middle_3d, closing_speed_middle, closing_speed_middle_3d.
+PROTOCOL_VERSION = 4  # protocole par défaut (option --protocol)
+HAND_CHANGE_MS = 8000  # pause pour changer de main (protocole 5)
+HAND_LABELS = {"right": "main_droite", "left": "main_gauche"}
+HAND_NAMES = {"right": "DROITE", "left": "GAUCHE"}
 VA_ET_VIENT_PERIOD_MS = 2000  # un aller-retour centre -> gauche -> centre toutes les 2 s
 
 
@@ -109,8 +119,79 @@ SEQUENCES = [
 ]
 
 
+# Protocole 5 : les mêmes séquences avec chaque main. Pour les pincements « répétés », un
+# pincement à chaque PINCE ! puis relâcher franchement ; « gauche » = main placée comme pour
+# viser la GAUCHE de l'écran (avant-bras tourné : c'est là que le majeur paraît collé au
+# pouce, voir docs/journal.md du 2026-12-22).
+SEQUENCES_V5 = [
+    Sequence(
+        "index_repetes",
+        ("Pince POUCE-INDEX a chaque PINCE !", "bref, puis relache bien.",
+         "Majeur et autres doigts detendus."),
+        cue="pince",
+    ),
+    Sequence(
+        "index_repetes_gauche",
+        ("Main placee pour viser la GAUCHE", "de l'ecran : POUCE-INDEX",
+         "a chaque PINCE !"),
+        cue="pince",
+    ),
+    Sequence(
+        "majeur_repetes",
+        ("Pince POUCE-MAJEUR a chaque PINCE !", "bref, puis relache bien.",
+         "Index leve, loin du pouce."),
+        cue="pince",
+    ),
+    Sequence(
+        "majeur_repetes_gauche",
+        ("Main placee pour viser la GAUCHE :", "POUCE-MAJEUR a chaque PINCE !"),
+        cue="pince",
+    ),
+    Sequence(
+        "trois_doigts_repetes",
+        ("Pince POUCE + INDEX + MAJEUR", "a chaque PINCE !, puis relache.",
+         "Annulaire et auriculaire : comme tu veux."),
+        cue="pince",
+    ),
+    Sequence(
+        "trois_doigts_repetes_gauche",
+        ("Main placee pour viser la GAUCHE :", "POUCE + INDEX + MAJEUR",
+         "a chaque PINCE !"),
+        cue="pince",
+    ),
+    Sequence(
+        "trois_doigts_maintenu",
+        ("Pince POUCE + INDEX + MAJEUR et GARDE", "10 s en DEPLACANT la main",
+         "(comme pour glisser une fenetre)."),
+    ),
+    Sequence("poing", ("Poing ferme, pouce pose sur les doigts", "replies. Bouge le poing.")),
+    Sequence(
+        "main_repos_profil_gauche",
+        ("Main au repos, placee a GAUCHE", "(comme pour viser la gauche),",
+         "SANS pincer. Bouge un peu."),
+    ),
+]
+
+
+def protocol_sequences(protocol: int, hands: list[str]) -> list[tuple[str | None, Sequence]]:
+    """Séquences à enregistrer, dans l'ordre : (main ou None, séquence). Protocole 5 : les
+    séquences v5 pour chaque main de `hands`, étiquettes suffixées par la main."""
+    if protocol != 5:
+        result = []
+        for seq in SEQUENCES:
+            result.append((None, seq))
+        return result
+    result = []
+    for side in hands:
+        for seq in SEQUENCES_V5:
+            label = f"{seq.label}_{HAND_LABELS[side]}"
+            instructions = (f"[MAIN {HAND_NAMES[side]}]",) + seq.instructions
+            result.append((side, Sequence(label, instructions, seq.cue)))
+    return result
+
+
 def dataset_columns() -> list[str]:
-    columns = ["label", "t_in_sequence_ms", "timestamp_ms", "handedness"]
+    columns = ["label", "t_in_sequence_ms", "timestamp_ms", "handedness", "hand_side"]
     columns += HAND_COLUMNS
     columns.append("hand_size")
     # Position du poignet dans l'image (0 à 1, image en miroir) et sa vitesse en tailles de
@@ -120,6 +201,8 @@ def dataset_columns() -> list[str]:
     # Vitesse de fermeture des doigts (baisse de pinch_ratio / pinch_ratio_3d par seconde,
     # sur ~200 ms) : un vrai pincement rapproche activement les doigts.
     columns += ["closing_speed", "closing_speed_3d"]
+    # Idem pour le pouce-majeur (protocole 5) : un vrai pincement du majeur le rapproche.
+    columns += ["closing_speed_middle", "closing_speed_middle_3d"]
     for i in range(21):
         for axis in ("x", "y", "z"):
             columns.append(f"{axis}{i}")
@@ -138,27 +221,37 @@ def speed_since(hand, previous, timestamp_ms: int, aspect: float) -> float | Non
     return wrist_speed(hand.landmarks, previous_landmarks, dt_s, aspect)
 
 
+def optional_text(value, decimals: int = 3) -> str:
+    return "" if value is None else f"{value:.{decimals}f}"
+
+
 def dataset_row(
     label: str, t_ms: int, timestamp_ms: int, hand, features, aspect: float, speed=None,
-    closing=None, closing_3d=None,
+    closing=None, closing_3d=None, closing_middle=None, closing_middle_3d=None,
 ) -> list:
     """Une ligne du CSV : étiquette, descripteurs, poignet, 21 points normalisés.
 
-    Sans main, toutes les colonnes après hand_present sont vides.
+    Sans main, toutes les colonnes après hand_present sont vides. `hand_side` : main de
+    l'utilisateur (étiquette MediaPipe corrigée du miroir).
     """
-    row = [label, t_ms, timestamp_ms, hand.handedness if hand is not None else ""]
+    row = [label, t_ms, timestamp_ms]
+    if hand is None:
+        row += ["", ""]
+    else:
+        row += [hand.handedness, hand.side]
     row += hand_columns(features)
     if hand is None:
         row.append("")
         row += ["", "", ""]
+        row += ["", ""]
         row += ["", ""]
         row += [""] * 63
         return row
     row.append(f"{features.hand_size:.4f}")
     wrist_x, wrist_y, _ = hand.landmarks[WRIST]
     row += [f"{wrist_x:.4f}", f"{wrist_y:.4f}", "" if speed is None else f"{speed:.3f}"]
-    row += ["" if closing is None else f"{closing:.3f}",
-            "" if closing_3d is None else f"{closing_3d:.3f}"]
+    row += [optional_text(closing), optional_text(closing_3d)]
+    row += [optional_text(closing_middle), optional_text(closing_middle_3d)]
     for x, y, z in normalize_landmarks(hand.landmarks, aspect):
         row += [f"{x:.4f}", f"{y:.4f}", f"{z:.4f}"]
     return row
@@ -212,8 +305,8 @@ def draw_overlay(image, hand, features, sequence, number, total, t_ms, duration_
     if features is not None:
         put_text(
             image,
-            f"pince {features.pinch_ratio:.2f} (3D {features.pinch_ratio_3d:.2f})  "
-            f"paume {features.palm_width:.2f}  replies {features.folded_fingers}",
+            f"index {features.pinch_ratio:.2f}  majeur {features.pinch_middle:.2f} "
+            f"(3D {features.pinch_middle_3d:.2f})  replies {features.folded_fingers}",
             (12, h - 20),
             0.5,
         )
@@ -228,6 +321,9 @@ def run_phase(frames, tracker, cfg, aspect, sequence, number, total, duration_ms
     previous = None  # (timestamp_ms, landmarks) de la dernière image avec main
     closing = ClosingSpeed()
     closing_3d = ClosingSpeed()
+    closing_middle = ClosingSpeed()
+    closing_middle_3d = ClosingSpeed()
+    trackers = [closing, closing_3d, closing_middle, closing_middle_3d]
     for frame in frames:
         if start_ms is None:
             start_ms = frame.timestamp_ms
@@ -241,6 +337,8 @@ def run_phase(frames, tracker, cfg, aspect, sequence, number, total, duration_ms
         speed = None
         closing_speed = None
         closing_speed_3d = None
+        speed_middle = None
+        speed_middle_3d = None
         if hand is not None:
             features = compute_features(
                 hand.landmarks, cfg.fingers.folded_below, cfg.fingers.folded_below_3d, aspect
@@ -249,14 +347,18 @@ def run_phase(frames, tracker, cfg, aspect, sequence, number, total, duration_ms
             previous = (frame.timestamp_ms, hand.landmarks)
             closing_speed = closing.update(frame.timestamp_ms, features.pinch_ratio)
             closing_speed_3d = closing_3d.update(frame.timestamp_ms, features.pinch_ratio_3d)
+            speed_middle = closing_middle.update(frame.timestamp_ms, features.pinch_middle)
+            speed_middle_3d = closing_middle_3d.update(frame.timestamp_ms,
+                                                       features.pinch_middle_3d)
         else:
             previous = None  # après une perte de la main, les vitesses repartent de zéro
-            closing.reset()
-            closing_3d.reset()
+            for tracker in trackers:
+                tracker.reset()
         if writer is not None:
             writer.writerow(
                 dataset_row(sequence.label, t_ms, frame.timestamp_ms, hand, features, aspect,
-                            speed, closing_speed, closing_speed_3d)
+                            speed, closing_speed, closing_speed_3d, speed_middle,
+                            speed_middle_3d)
             )
 
         image = draw_overlay(
@@ -281,7 +383,20 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=None)
     parser.add_argument("--height", type=int, default=None)
     parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument("--protocol", type=int, choices=[4, 5], default=PROTOCOL_VERSION,
+                        help="4 = pincement pouce-index (défaut) ; 5 = trois pincements, "
+                             "main droite puis main gauche")
+    parser.add_argument("--hands", default="right,left",
+                        help="protocole 5 : mains enregistrées, dans l'ordre (right,left ; "
+                             "right ; left)")
     args = parser.parse_args()
+    hands = []
+    for side in args.hands.split(","):
+        side = side.strip()
+        if side not in HAND_LABELS:
+            parser.error(f"--hands : main inconnue « {side} » (right, left)")
+        hands.append(side)
+    plan = protocol_sequences(args.protocol, hands)
 
     cfg = load_config(args.config)
     camera_cfg = apply_cli_overrides(cfg.camera, args.camera, args.backend, args.width, args.height)
@@ -295,7 +410,8 @@ def main() -> None:
         metadata = build_metadata(cfg, cam.info.summary())
         metadata["dataset"] = {
             "participant": args.participant,
-            "protocol_version": PROTOCOL_VERSION,
+            "protocol_version": args.protocol,
+            "hands": hands if args.protocol == 5 else ["right"],
             "seconds": args.seconds,
             "countdown_s": args.countdown,
             "metronome": "un PINCE ! par seconde dans les séquences à métronome ; un "
@@ -306,7 +422,7 @@ def main() -> None:
             "sequences": [],
             "completed": [],
         }
-        for seq in SEQUENCES:
+        for _, seq in plan:
             metadata["dataset"]["sequences"].append(
                 {"label": seq.label, "instructions": " ".join(seq.instructions),
                  "cue": seq.cue}
@@ -320,11 +436,21 @@ def main() -> None:
         write_json(json_path, metadata)  # tout de suite, au cas où le script s'arrête en route
 
         frames = cam.frames()
-        total = len(SEQUENCES)
+        total = len(plan)
         with open(csv_path, "w", encoding="utf-8", newline="", buffering=1) as f:
             writer = csv.writer(f)
             writer.writerow(dataset_columns())
-            for number, seq in enumerate(SEQUENCES, start=1):
+            previous_side = None
+            for number, (side, seq) in enumerate(plan, start=1):
+                if side is not None and previous_side is not None and side != previous_side:
+                    # Pause pour changer de main (rien n'est enregistré pendant la pause).
+                    pause = Sequence("changement_de_main",
+                                     (f"CHANGE DE MAIN : main {HAND_NAMES[side]}",
+                                      "L'autre main hors du champ."))
+                    if not run_phase(frames, tracker, cfg, aspect, pause, number, total,
+                                     HAND_CHANGE_MS, writer=None):
+                        break
+                previous_side = side
                 if not run_phase(frames, tracker, cfg, aspect, seq, number, total,
                                  args.countdown * 1000, writer=None):
                     break
@@ -339,8 +465,9 @@ def main() -> None:
 
     cv2.destroyAllWindows()
     done = len(metadata["dataset"]["completed"])
+    script = "analyse_vocabulaire.py" if args.protocol == 5 else "analyse_gestures.py"
     print(f"{done}/{total} séquences enregistrées. Analyse : "
-          f"python scripts/analyse_gestures.py {csv_path.relative_to(PROJECT_ROOT)}")
+          f"python scripts/{script} {csv_path.relative_to(PROJECT_ROOT)}")
 
 
 if __name__ == "__main__":

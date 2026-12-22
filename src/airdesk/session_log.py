@@ -48,6 +48,8 @@ HAND_COLUMNS = [
     "palm_width",  # largeur apparente de la paume (5 -> 17) / taille de main
     "palm_facing",  # part de la normale à la paume dirigée vers la caméra (1 = de face)
     "pinch_ratio_3d",  # distance pouce-index en 3D / taille de main 3D
+    "pinch_middle",  # distance pouce-majeur / taille de main (clic droit, trois doigts)
+    "pinch_middle_3d",  # idem en 3D
 ]
 
 COLUMNS = (
@@ -71,13 +73,23 @@ COLUMNS = (
         "contact_ms",
         # Mode press : distance de la main au point de contact (tailles de main) pendant l'appui
         "anchor_distance",
-        # Clic épinglé de l'image : press, press_snap (2e clic aimanté), release, release_snap
+        # Événement épinglé de l'image : click, click_snap (2e clic aimanté), double (appui
+        # long), right, press (début de glisser). Anciens logs : press, release...
         "pin_kind",
         # Écart en px entre la main et le point épinglé (ce que l'épinglage corrige)
         "pin_offset_px",
         # Règle F : ce contact est un candidat 2e tape de double-clic (près du clic précédent,
         # poignet lent), qui peut être exempté de la condition de fermeture (1 ; vide sinon)
         "second_tap",
+        # --- Vocabulaire à trois pincements (2026-12-22) ---
+        "closing_speed_middle",  # vitesse de fermeture pouce-majeur (baisse par seconde)
+        # Geste émis à cette image : clic, double-clic, clic droit, glisser (vide sinon)
+        "gesture",
+        # Délai contact -> geste (ms), sur l'image du geste ; pour le double-clic, durée tenue
+        "decision_ms",
+        "ambiguous",  # 1 si la décision a dû attendre (cas ambigu)
+        "pilot_side",  # main qui pilote : right / left (côté de l'utilisateur)
+        "takeover",  # 1 : la main dominante vient de reprendre le contrôle
     ]
 )
 
@@ -160,11 +172,13 @@ def hand_columns(features) -> list:
     row.append(f"{features.palm_width:.4f}")
     row.append(f"{features.palm_facing:.4f}")
     row.append(f"{features.pinch_ratio_3d:.4f}")
+    row.append(f"{features.pinch_middle:.4f}")
+    row.append(f"{features.pinch_middle_3d:.4f}")
     return row
 
 
 def event_names(events: list) -> str:
-    """[Move(...), Click()] -> "move+click"."""
+    """[ClickAt(...), MoveTo(...)] -> "clickat+moveto"."""
     names = []
     for event in events:
         names.append(type(event).__name__.lower())
@@ -220,6 +234,12 @@ class SessionLog:
         pin_kind: str = "",
         pin_offset_px: float | None = None,
         second_tap: bool = False,
+        closing_speed_middle: float | None = None,
+        gesture: str = "",
+        decision_ms: float | None = None,
+        ambiguous: bool = False,
+        pilot_side: str | None = None,
+        takeover: bool = False,
     ) -> None:
         """Une ligne par image. `features` vaut None quand aucune main n'est visible.
 
@@ -250,6 +270,12 @@ class SessionLog:
         row.append(pin_kind)
         row.append(optional(pin_offset_px, 1))
         row.append(1 if second_tap else "")
+        row.append(optional(closing_speed_middle, 3))
+        row.append(gesture)
+        row.append("" if decision_ms is None else int(decision_ms))
+        row.append(1 if ambiguous else "")
+        row.append(pilot_side or "")
+        row.append(1 if takeover else "")
         self._writer.writerow(row)
 
     def __exit__(self, *exc) -> None:

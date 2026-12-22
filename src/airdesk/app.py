@@ -18,7 +18,7 @@ import cv2
 from airdesk.actuator import create_actuator, detect_screen
 from airdesk.actuator.system import resolve_double_click_ms
 from airdesk.capture import Camera
-from airdesk.config import apply_cli_overrides, load_config
+from airdesk.config import apply_cli_overrides, apply_hand_override, load_config
 from airdesk.interpretation import GestureStateMachine, State, compute_features
 from airdesk.interpretation.features import MIDDLE_MCP, WRIST, distance_2d, wrist_speed
 from airdesk.interpretation.hand_selection import (
@@ -26,14 +26,15 @@ from airdesk.interpretation.hand_selection import (
     HandSelector,
     TrackerModePolicy,
 )
-from airdesk.interpretation.pointing import zone_to_screen
-from airdesk.interpretation.state_machine import PressAt, ReleaseAt
+from airdesk.interpretation.pointing import in_zone, zone_to_screen
+from airdesk.interpretation.state_machine import ClickAt, PressAt
 from airdesk.perception import HandTracker, PointFilter
 from airdesk.session_log import SessionLog, build_metadata
 from airdesk.ui import draw_debug
 
 WINDOW_NAME = "AirDesk - debug (q ou Echap pour quitter)"
 SLOW_CAMERA_FPS = 25
+GESTURE_LABEL_MS = 800  # durée d'affichage du geste reconnu dans la fenêtre de debug
 
 
 def warn_if_slow_camera(fps: float) -> None:
@@ -46,23 +47,39 @@ def warn_if_slow_camera(fps: float) -> None:
 
 def pin_offset_px(events, cursor, actuator) -> float | None:
     """Écart en pixels entre la main (position réelle, `cursor`) et le point épinglé d'un
-    PressAt / ReleaseAt de l'image : ce que l'épinglage « corrige ». None sans événement
+    ClickAt / PressAt de l'image : ce que l'épinglage « corrige ». None sans événement
     épinglé."""
     if cursor is None:
         return None
     for event in events:
-        if isinstance(event, (PressAt, ReleaseAt)):
+        if isinstance(event, (ClickAt, PressAt)):
             x, y = actuator.to_pixels(event.u, event.v)
             return math.hypot(cursor[0] - x, cursor[1] - y)
     return None
 
 
-def hand_candidate(hand, features, aspect: float) -> HandCandidate:
-    """Ce dont le sélecteur de main a besoin, en unités homogènes (x multiplié par l'aspect)."""
+def hand_candidate(hand, features, aspect: float, pointer_landmark: int, zone) -> HandCandidate:
+    """Ce dont le sélecteur de main a besoin, en unités homogènes (x multiplié par l'aspect).
+    `in_zone` : le point de pointage (non filtré) de cette main est dans la zone d'interaction
+    (geste d'activation de la main dominante qui reprend le contrôle)."""
     wx, wy, _ = hand.landmarks[WRIST]
     mx, my, _ = hand.landmarks[MIDDLE_MCP]
     size = distance_2d((wx * aspect, wy, 0.0), (mx * aspect, my, 0.0))
-    return HandCandidate((wx * aspect, wy), size, hand.side, features.open_palm)
+    px, py, _ = hand.landmarks[pointer_landmark]
+    return HandCandidate((wx * aspect, wy), size, hand.side, features.open_palm,
+                         in_zone(px, py, zone))
+
+
+def warn_if_triple_click(long_press_ms: float, double_click_ms: float) -> None:
+    """Le double-clic par appui long suit le clic émis au contact : si long_press_ms ne
+    dépasse pas le délai de double-clic du système, ces clics forment un TRIPLE-clic."""
+    if 0 < long_press_ms <= double_click_ms:
+        print(f"  ATTENTION : long_press_ms ({long_press_ms:g} ms) <= délai de double-clic du "
+              f"système ({double_click_ms:g} ms) : l'appui long fera un triple-clic. "
+              "Augmenter long_press_ms dans config/gestures.yaml.")
+
+
+SIDE_NAMES = {"right": "droite", "left": "gauche", "any": "n'importe laquelle"}
 
 
 def run(
@@ -74,12 +91,16 @@ def run(
     width: int | None = None,
     height: int | None = None,
     log: bool = False,
+    hand_side: str | None = None,
 ) -> None:
-    """Lance AirDesk. Les options caméra à None reprennent la valeur des fichiers de config."""
+    """Lance AirDesk. Les options à None (caméra, `hand_side`) reprennent la valeur des
+    fichiers de config."""
     cfg = load_config(config_path)
     # Priorité : ligne de commande > config/local.yaml > défauts.
     camera_cfg = apply_cli_overrides(cfg.camera, camera_index, backend, width, height)
-    cfg = replace(cfg, camera=camera_cfg)  # config effective, enregistrée avec le log
+    hand_cfg = apply_hand_override(cfg.hand, hand_side)
+    cfg = replace(cfg, camera=camera_cfg, hand=hand_cfg)  # config effective, enregistrée
+    print(f"Main dominante : {SIDE_NAMES[hand_cfg.preferred]} (option --hand pour changer).")
 
     absolute = cfg.pointer.mode == "absolute"
     screen = None
@@ -94,11 +115,13 @@ def run(
     # sans dépendance système). Enregistré tel quel dans le log.
     double_click_ms = resolve_double_click_ms(cfg.pinch.double_click_ms)
     cfg = replace(cfg, pinch=replace(cfg.pinch, double_click_ms=double_click_ms))
-    if cfg.pinch.click_mode == "press" and absolute:
+    if absolute:
         print(f"Double-clic aimanté : {double_click_ms:g} ms, "
               f"{cfg.pinch.double_click_snap:g} taille de main")
+    print(f"Double-clic par appui long : {cfg.pinch.long_press_ms:g} ms")
+    warn_if_triple_click(cfg.pinch.long_press_ms, double_click_ms)
     machine = GestureStateMachine(cfg.engagement, cfg.pinch, cfg.fingers, cfg.pointer)
-    selector = HandSelector(cfg.hand.preferred, cfg.hand.max_jump)
+    selector = HandSelector(cfg.hand.preferred, cfg.hand.max_jump, cfg.engagement.hold_ms)
     filter_cfg = cfg.filter.for_mode(cfg.pointer.mode)
     pointer_filter = PointFilter(filter_cfg.min_cutoff, filter_cfg.beta, filter_cfg.d_cutoff)
 
@@ -110,6 +133,9 @@ def run(
                                        cfg.hand.search_after_lost_frames)
     pilot_found = False  # main pilote trouvée à l'image précédente
     other_hand_seen = False  # main non pilote vue à l'image précédente
+    pilot_side = None  # côté de la main pilote à l'image précédente
+    gesture_label = ""  # dernier geste reconnu, affiché un moment dans la fenêtre de debug
+    gesture_label_ms = 0.0
 
     print(f"Ouverture de la caméra {camera_cfg.index} (quelques secondes)...")
     forced_backend = None if camera_cfg.backend == "auto" else camera_cfg.backend
@@ -152,7 +178,8 @@ def run(
                 # de paume, coûteuse (19 ms au lieu de 9).
                 idle = machine.state == State.IDLE
                 tracker_hands = tracker_policy.hands_to_search(
-                    frame.timestamp_ms, idle, pilot_found, other_hand_seen)
+                    frame.timestamp_ms, idle, pilot_found, other_hand_seen,
+                    selector.backup_piloting())
                 hands = tracker.detect(frame.rgb, frame.timestamp_ms, tracker_hands)
                 all_features = []
                 candidates = []
@@ -160,9 +187,21 @@ def run(
                     f = compute_features(hand.landmarks, cfg.fingers.folded_below,
                                          cfg.fingers.folded_below_3d, aspect=aspect)
                     all_features.append(f)
-                    candidates.append(hand_candidate(hand, f, aspect))
-                roles = selector.select(candidates, idle=idle)
+                    candidates.append(hand_candidate(hand, f, aspect, cfg.pointer.landmark,
+                                                     cfg.pointer.zone))
+                roles = selector.select(candidates, idle=idle, t_ms=frame.timestamp_ms)
                 selected = roles.pilot
+                events = []
+                if roles.takeover:
+                    # La main dominante reprend le contrôle : on relâche un glisser en cours.
+                    events += machine.take_over(frame.timestamp_ms)
+                side = selector.pilot_side if selected is not None else None
+                if side is not None and side != pilot_side:
+                    # Changement de main : le filtre et la vitesse ne doivent pas mélanger
+                    # les positions des deux mains.
+                    pointer_filter.reset()
+                    previous_hand = None
+                pilot_side = side
                 # Avec le modèle 1 main, MediaPipe peut s'accrocher à l'autre main : le
                 # sélecteur la refuse, et TrackerModePolicy fait chercher 2 mains.
                 pilot_found = selected is not None
@@ -186,7 +225,10 @@ def run(
                     previous_hand = None
 
                 # 2) Interprétation puis action.
-                events = machine.update(frame.timestamp_ms, features, pointer, speed)
+                events += machine.update(frame.timestamp_ms, features, pointer, speed)
+                if machine.gesture_event:
+                    gesture_label = machine.gesture_event
+                    gesture_label_ms = frame.timestamp_ms
                 for event in events:
                     actuator.apply(event)
 
@@ -218,13 +260,25 @@ def run(
                         pin_kind=machine.pin_kind,
                         pin_offset_px=pin_offset,
                         second_tap=machine.second_tap_candidate,
+                        closing_speed_middle=machine.closing_speed_middle,
+                        gesture=machine.gesture_event,
+                        decision_ms=machine.decision_ms,
+                        ambiguous=machine.ambiguous,
+                        pilot_side=side,
+                        takeover=roles.takeover,
                     )
 
                 if show_preview:
                     # La zone sert aussi en mode relatif (activation, pincement, main baissée).
+                    label = ""
+                    if frame.timestamp_ms - gesture_label_ms <= GESTURE_LABEL_MS:
+                        label = gesture_label
                     image = draw_debug(
                         frame.bgr, hands, selected, features, machine.state, fps,
                         processing_ms, cfg.pointer.zone, support=roles.support,
+                        gesture_label=label, hold_progress=machine.hold_progress,
+                        contact_point=machine.contact_point, pilot_side=side,
+                        dominant_side=cfg.hand.preferred,
                     )
                     cv2.imshow(WINDOW_NAME, image)
                     key = cv2.waitKey(1) & 0xFF

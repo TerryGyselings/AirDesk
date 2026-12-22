@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from airdesk.config import load_config
-from airdesk.interpretation.state_machine import Click, Move
+from airdesk.interpretation.state_machine import Click, ClickAt, Move, MoveTo
 from airdesk.log_analysis import (
     END_HAND_LOST,
     END_LOG,
@@ -26,12 +26,18 @@ from airdesk.log_analysis import (
     OUTCOME_NONE,
     Pinch,
     Row,
+    ambiguous_outcomes,
     block_reason,
+    click_mode,
     closing_settings,
     contact_closing_speeds,
     contact_speeds,
     estimated_latencies,
+    gesture_counts,
+    index_pinch_durations,
     latencies,
+    latency_by_gesture,
+    long_press_tradeoff,
     mean_and_p95,
     percentile,
     pin_offsets,
@@ -194,10 +200,13 @@ class FakeFeatures:
     palm_width: float = 0.8
     palm_facing: float = 1.0
     pinch_ratio_3d: float = 0.8
+    pinch_middle: float = 0.9
+    pinch_middle_3d: float = 0.95
 
 
 def test_event_names():
     assert event_names([Move(0.1, 0.0), Click()]) == "move+click"
+    assert event_names([ClickAt(0.5, 0.5), MoveTo(0.5, 0.5)]) == "clickat+moveto"
     assert event_names([]) == ""
 
 
@@ -399,6 +408,77 @@ def test_new_log_columns_round_trip(tmp_path):
     assert row.tracker_hands == 1
     assert row.pin_kind == "press_snap"
     assert row.pin_offset_px == 12.3
+
+
+def test_gesture_log_columns_round_trip(tmp_path):
+    """Colonnes du vocabulaire à trois pincements (2026-12-22)."""
+    cfg = load_config(tmp_path / "absent.yaml", local_path=None)
+    log = SessionLog(build_metadata(cfg, {}, git={"commit": None, "dirty": None}),
+                     folder=tmp_path, now=datetime(2026, 12, 22, 10, 0, 0))
+    with log:
+        log.write_frame(0, FakeFeatures(0.1, 4), "pincement", [], 9.0, contact_ms=-33,
+                        closing_speed_middle=1.25, gesture="clic droit", decision_ms=33,
+                        ambiguous=True, pilot_side="left", takeover=True)
+    row = read_log(log.csv_path)[0]
+    assert row.pinch_middle == 0.9
+    assert row.closing_speed_middle == 1.25
+    assert row.gesture == "clic droit"
+    assert row.decision_ms == 33
+    assert row.ambiguous
+    assert row.pilot_side == "left"
+    assert row.takeover
+    saved = read_metadata(log.json_path)
+    assert click_mode(saved) == "gestes"  # reconnu à long_press_ms
+
+
+def gesture_row(t, state, gesture="", decision=None, contact=None, ambiguous=False):
+    return Row(t, True, 0.1, 3, state, [], 9.0, contact_ms=contact, gesture=gesture,
+               decision_ms=decision, ambiguous=ambiguous)
+
+
+def gesture_log():
+    """Un clic (tenu 200 ms), un clic tenu jusqu'au double-clic (800 ms), un clic droit
+    ambigu, un glisser."""
+    return [
+        gesture_row(0, "decision"),
+        gesture_row(33, "pincement", "clic", decision=33, contact=0),
+        gesture_row(100, "pincement"),
+        gesture_row(200, "actif"),
+        gesture_row(1000, "decision"),
+        gesture_row(1033, "pincement", "clic", decision=33, contact=1000),
+        gesture_row(1700, "pincement", "double-clic", decision=700, contact=1000),
+        gesture_row(1800, "actif"),
+        gesture_row(3000, "decision"),
+        gesture_row(3099, "pincement", "clic droit", decision=99, contact=3000,
+                    ambiguous=True),
+        gesture_row(3200, "actif"),
+        gesture_row(4000, "decision"),
+        gesture_row(4066, "glisser", "glisser", decision=66, contact=4000),
+        gesture_row(4500, "actif"),
+    ]
+
+
+def test_gesture_counts_latency_and_ambiguous_cases():
+    rows = gesture_log()
+    assert gesture_counts(rows) == {"clic": 2, "double-clic": 1, "clic droit": 1,
+                                    "glisser": 1}
+    latency = latency_by_gesture(rows)
+    assert [(lat.gesture, lat.count, lat.max_ms) for lat in latency] == [
+        ("clic", 2, 33), ("clic droit", 1, 99), ("glisser", 1, 66)]
+    assert ambiguous_outcomes(rows) == {"clic droit": 1}
+
+
+def test_index_pinch_durations_new_and_old_logs():
+    assert index_pinch_durations(gesture_log()) == [200, 800]
+    old = [
+        Row(0, True, 0.1, 3, "pincement", ["pressat"], 9.0),
+        Row(150, True, 0.5, 3, "actif", ["releaseat"], 9.0),
+        Row(500, True, 0.1, 3, "pincement", ["pressat"], 9.0),
+        Row(600, True, 0.1, 3, "glisser", [], 9.0),
+        Row(900, True, 0.5, 3, "actif", ["release"], 9.0),
+    ]
+    assert index_pinch_durations(old) == [150]  # le glisser n'est pas compté
+    assert long_press_tradeoff([150, 650, 900], (500, 700)) == [(500, 2), (700, 1)]
 
 
 # --- Mode press : latence, déplacement pendant les clics, saut au début des glisser -----------

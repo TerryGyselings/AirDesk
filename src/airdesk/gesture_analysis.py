@@ -24,6 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from airdesk.interpretation.features import (
+    MIDDLE_TIP,
+    THUMB_TIP,
+    distance_2d,
     palm_facing,
     palm_width,
     pinch_ratio_3d,
@@ -85,6 +88,14 @@ class Sample:
     closing_speed_3d: float | None = None
     # Vitesse du poignet (tailles de main / s), protocole v2 et suivants.
     wrist_speed: float | None = None
+    # Pouce-majeur (protocole v5 : colonnes directes ; avant : recalculé à partir des points,
+    # en unités homogènes, voir read_dataset) et sa vitesse de fermeture (add_closing_speeds).
+    pinch_middle: float | None = None
+    pinch_middle_3d: float | None = None
+    closing_speed_middle: float | None = None
+    closing_speed_middle_3d: float | None = None
+    # Main de l'utilisateur ("right" / "left"), protocole v5 ; None avant.
+    hand_side: str | None = None
 
     @property
     def hand_present(self) -> bool:
@@ -142,6 +153,8 @@ def read_dataset(path: Path) -> list[Sample]:
             width = None
             facing = None
             ratio_3d = None
+            middle = None
+            middle_3d = None
             points = landmarks_from_record(record)
             if points is not None:
                 # Points déjà relatifs au poignet, en unités homogènes et divisés par la
@@ -151,6 +164,11 @@ def read_dataset(path: Path) -> list[Sample]:
                 width = palm_width(points)
                 facing = palm_facing(points)
                 ratio_3d = pinch_ratio_3d(points)
+                # Pouce-majeur : protocoles d'avant v5 sans colonne. Les points sont en
+                # unités homogènes (x multiplié par l'aspect) alors qu'en direct pinch_middle
+                # est calculé comme pinch_ratio, en unités de l'image : petit écart possible.
+                middle = distance_2d(points[THUMB_TIP], points[MIDDLE_TIP])
+                middle_3d = pinch_ratio_3d(points, MIDDLE_TIP)
             elif record.get("pinch_ratio_3d"):
                 ratio_3d = float(record["pinch_ratio_3d"])  # colonne directe (v4)
             samples.append(
@@ -169,6 +187,11 @@ def read_dataset(path: Path) -> list[Sample]:
                     pinch_ratio_3d=ratio_3d,
                     wrist_speed=float(record["wrist_speed"]) if record.get("wrist_speed")
                     else None,
+                    pinch_middle=float(record["pinch_middle"]) if record.get("pinch_middle")
+                    else middle,
+                    pinch_middle_3d=float(record["pinch_middle_3d"])
+                    if record.get("pinch_middle_3d") else middle_3d,
+                    hand_side=record.get("hand_side") or None,
                 )
             )
     add_closing_speeds(samples)
@@ -184,21 +207,29 @@ def add_closing_speeds(samples: list[Sample]) -> None:
     """
     closing = ClosingSpeed()
     closing_3d = ClosingSpeed()
+    closing_middle = ClosingSpeed()
+    closing_middle_3d = ClosingSpeed()
+    trackers = [closing, closing_3d, closing_middle, closing_middle_3d]
     previous_label = None
     previous_t = -1
     for s in samples:
         if s.label != previous_label or s.t_in_sequence_ms < previous_t:
-            closing.reset()
-            closing_3d.reset()
+            for tracker in trackers:
+                tracker.reset()
         previous_label = s.label
         previous_t = s.t_in_sequence_ms
         if not s.hand_present:
-            closing.reset()
-            closing_3d.reset()
+            for tracker in trackers:
+                tracker.reset()
             continue
         s.closing_speed = closing.update(s.t_in_sequence_ms, s.pinch_ratio)
         if s.pinch_ratio_3d is not None:
             s.closing_speed_3d = closing_3d.update(s.t_in_sequence_ms, s.pinch_ratio_3d)
+        if s.pinch_middle is not None:
+            s.closing_speed_middle = closing_middle.update(s.t_in_sequence_ms, s.pinch_middle)
+        if s.pinch_middle_3d is not None:
+            s.closing_speed_middle_3d = closing_middle_3d.update(s.t_in_sequence_ms,
+                                                                 s.pinch_middle_3d)
 
 
 def labels_in_order(samples: list[Sample]) -> list[str]:

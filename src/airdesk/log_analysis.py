@@ -40,6 +40,14 @@ class Row:
     pin_offset_px: float | None = None  # écart main -> point épinglé (px)
     closing_speed: float | None = None  # vitesse de fermeture des doigts (règles F / F3D)
     second_tap: bool | None = None  # candidat 2e tape (None : colonne absente du log)
+    # Vocabulaire à trois pincements (logs à partir du 2026-12-22) :
+    pinch_middle: float | None = None  # distance pouce-majeur / taille de main
+    closing_speed_middle: float | None = None
+    gesture: str = ""  # geste émis à cette image (clic, double-clic, clic droit, glisser)
+    decision_ms: float | None = None  # délai contact -> geste (double-clic : durée tenue)
+    ambiguous: bool = False  # la décision a attendu (cas ambigu)
+    pilot_side: str = ""  # main qui pilote (right / left)
+    takeover: bool = False  # la main dominante vient de reprendre le contrôle
 
 
 def optional_float(record: dict, name: str) -> float | None:
@@ -89,6 +97,13 @@ def read_log(path: Path) -> list[Row]:
                     pin_offset_px=optional_float(record, "pin_offset_px"),
                     closing_speed=optional_float(record, "closing_speed"),
                     second_tap=read_second_tap(record),
+                    pinch_middle=optional_float(record, "pinch_middle"),
+                    closing_speed_middle=optional_float(record, "closing_speed_middle"),
+                    gesture=record.get("gesture") or "",
+                    decision_ms=optional_float(record, "decision_ms"),
+                    ambiguous=record.get("ambiguous") == "1",
+                    pilot_side=record.get("pilot_side") or "",
+                    takeover=record.get("takeover") == "1",
                 )
             )
     return rows
@@ -275,9 +290,16 @@ def has_release(events: list[str]) -> bool:
     return "release" in events or "releaseat" in events
 
 
+MODE_GESTURES = "gestes"  # vocabulaire à trois pincements (2026-12-22)
+
+
 def click_mode(metadata: dict) -> str:
-    """Mode de clic de la session ("release" pour les logs d'avant le mode press)."""
-    return metadata["config"]["pinch"].get("click_mode", "release")
+    """Mode de clic de la session : "release" (logs d'avant le mode press), "press", ou
+    MODE_GESTURES (vocabulaire à trois pincements, reconnu à long_press_ms)."""
+    pinch = metadata["config"]["pinch"]
+    if "long_press_ms" in pinch:
+        return MODE_GESTURES
+    return pinch.get("click_mode", "release")
 
 
 def release_grace(metadata: dict) -> float:
@@ -319,7 +341,7 @@ def summarize(rows: list[Row]) -> Summary:
     previous_state = ""
     for row in rows:
         processing.append(row.processing_ms)
-        if "click" in row.events:
+        if "click" in row.events or "clickat" in row.events:
             clicks += 1
         if has_release(row.events) and previous_state == "pincement":
             clicks += 1
@@ -477,7 +499,7 @@ def outcome_of(events: list[str], dragged: bool) -> str:
     Release sans passer en glisser ; en mode release, c'est un Click."""
     if dragged:
         return OUTCOME_DRAG
-    if "click" in events or has_press(events):
+    if "click" in events or "clickat" in events or has_press(events):
         return OUTCOME_CLICK
     return OUTCOME_NONE
 
@@ -845,3 +867,107 @@ def refused_for_closing(rows: list[Row], pinches: list[Pinch]) -> list[ClosingRe
                     best = row.closing_speed
         found.append(ClosingRefusal(p.start_ms, p.duration_ms, best))
     return found
+
+
+# --- Vocabulaire à trois pincements (logs à partir du 2026-12-22) ---------------------------
+
+GESTURE_LABELS = ("clic", "double-clic", "clic droit", "glisser")
+
+
+def gesture_counts(rows: list[Row]) -> dict[str, int]:
+    """Nombre de chaque geste émis (colonne gesture), dans l'ordre de GESTURE_LABELS."""
+    counts = {}
+    for label in GESTURE_LABELS:
+        counts[label] = 0
+    for row in rows:
+        if row.gesture in counts:
+            counts[row.gesture] += 1
+    return counts
+
+
+@dataclass
+class GestureLatency:
+    gesture: str
+    count: int
+    mean_ms: float
+    p95_ms: float
+    max_ms: float
+
+
+def latency_by_gesture(rows: list[Row]) -> list[GestureLatency]:
+    """Délai contact -> geste (colonne decision_ms) pour chaque geste décidé au contact.
+    Le double-clic n'est pas compté : son decision_ms est la durée tenue (long_press_ms)."""
+    result = []
+    for label in ("clic", "clic droit", "glisser"):
+        values = []
+        for row in rows:
+            if row.gesture == label and row.decision_ms is not None:
+                values.append(row.decision_ms)
+        if values:
+            mean, p95 = mean_and_p95(values)
+            result.append(GestureLatency(label, len(values), mean, p95, max(values)))
+    return result
+
+
+def ambiguous_outcomes(rows: list[Row]) -> dict[str, int]:
+    """Cas ambigus (la décision a attendu) et le geste qu'ils sont devenus."""
+    outcomes: dict[str, int] = {}
+    for row in rows:
+        if row.ambiguous:
+            key = row.gesture or "rien"
+            outcomes[key] = outcomes.get(key, 0) + 1
+    return outcomes
+
+
+def index_pinch_durations(rows: list[Row]) -> list[int]:
+    """Durée des pincements pouce-index « sur place » (clics), pour régler long_press_ms.
+
+    - Logs récents (colonne gesture) : du contact (contact_ms de l'image du clic) jusqu'à
+      la sortie de l'état « pincement ».
+    - Logs du mode press : du Press au Release, sans passage en glisser (c'est ainsi que la
+      distribution du journal du 2026-12-22 a été mesurée).
+    """
+    has_gesture = False
+    for row in rows:
+        if row.gesture:
+            has_gesture = True
+            break
+    durations: list[int] = []
+    if has_gesture:
+        start = None
+        for row in rows:
+            if row.gesture == "clic" and row.contact_ms is not None:
+                start = row.contact_ms
+                continue
+            if start is not None and row.state != "pincement":
+                durations.append(int(row.timestamp_ms - start))
+                start = None
+        return durations
+    start = None
+    dragged = False
+    for row in rows:
+        if start is None:
+            if has_press(row.events):
+                start = row.timestamp_ms
+                dragged = False
+            continue
+        if row.state == "glisser":
+            dragged = True
+        if has_release(row.events):
+            if not dragged:
+                durations.append(row.timestamp_ms - start)
+            start = None
+    return durations
+
+
+def long_press_tradeoff(durations: list[int], thresholds: tuple[int, ...]) -> list[tuple[int, int]]:
+    """Pour chaque seuil candidat de long_press_ms : nombre de pincements au moins aussi
+    longs (qui auraient donné un double-clic)."""
+    result = []
+    for threshold in thresholds:
+        count = 0
+        for d in durations:
+            if d >= threshold:
+                count += 1
+        result.append((threshold, count))
+    return result

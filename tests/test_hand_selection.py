@@ -10,14 +10,14 @@ from airdesk.interpretation.hand_selection import (
     Selection,
     TrackerModePolicy,
 )
-from airdesk.interpretation.state_machine import GestureStateMachine, State
+from airdesk.interpretation.state_machine import GestureStateMachine, Release, State
 from airdesk.perception.hand_tracker import Hand, user_side
 
 SIZE = 0.15  # taille de main (unités homogènes)
 
 
-def hand(x, y, side="right", open_palm=False, size=SIZE):
-    return HandCandidate((x, y), size, side, open_palm)
+def hand(x, y, side="right", open_palm=False, size=SIZE, in_zone=True):
+    return HandCandidate((x, y), size, side, open_palm, in_zone)
 
 
 # --- En veille : seule la main du côté préféré peut devenir pilote ----------------------------
@@ -29,12 +29,28 @@ def test_idle_pilot_is_the_preferred_side():
     assert selector.select(candidates, idle=True) == Selection(pilot=1, support=None)
 
 
-def test_other_side_never_becomes_pilot_even_with_the_activation_gesture():
-    """La main gauche s'ouvre, la droite non : la gauche ne pilote pas pour autant."""
+def test_dominant_hand_visible_is_always_the_one_observed_when_idle():
+    """La main gauche s'ouvre, la droite (dominante) est là sans s'ouvrir : c'est quand même
+    la droite qui est observée ; la gauche ne peut pas activer."""
     selector = HandSelector(preferred="right")
     candidates = [hand(0.3, 0.5, "left", open_palm=True), hand(0.7, 0.5, "right")]
     assert selector.select(candidates, idle=True).pilot == 1
-    assert selector.select([hand(0.3, 0.5, "left", open_palm=True)], idle=True).pilot is None
+
+
+def test_other_hand_is_observed_when_the_dominant_is_absent():
+    selector = HandSelector(preferred="right")
+    assert selector.select([hand(0.3, 0.5, "left", open_palm=True)], idle=True).pilot == 0
+    assert selector.backup_piloting()
+
+
+def test_hand_option_left_swaps_the_roles():
+    """--hand left : la main gauche est dominante, la droite devient la main de secours."""
+    selector = HandSelector(preferred="left")
+    candidates = [hand(0.3, 0.5, "left"), hand(0.7, 0.5, "right", open_palm=True)]
+    assert selector.select(candidates, idle=True).pilot == 0
+    assert not selector.backup_piloting()
+    assert selector.select([hand(0.7, 0.5, "right", open_palm=True)], idle=True).pilot == 0
+    assert selector.backup_piloting()
 
 
 def test_idle_prefers_an_open_hand_then_the_largest():
@@ -97,7 +113,8 @@ def test_pilot_too_far_is_lost_and_never_replaced():
     selector.select([hand(0.30, 0.50, "right", open_palm=True)], idle=True)
     selector.select([hand(0.31, 0.50, "right")], idle=False)
     assert selector.select([hand(0.80, 0.50, "right")], idle=False).pilot is None  # saut
-    # La main gauche, même tout près de la dernière position, ne remplace pas la pilote.
+    # La main gauche, même tout près de la dernière position, ne remplace pas une pilote
+    # active : il faudra d'abord le retour en veille, puis son propre geste d'activation.
     assert selector.select([hand(0.32, 0.50, "left", open_palm=True)], idle=False).pilot is None
     # La main pilote revient près de sa dernière position : elle est retrouvée.
     assert selector.select([hand(0.33, 0.50, "right")], idle=False).pilot == 0
@@ -123,39 +140,90 @@ def features_for(open_palm: bool) -> HandFeatures:
 
 
 def run_frame(selector, machine, t, candidates):
-    """Une image, comme dans app.py : rôles des mains, puis la main pilote seule à la machine."""
-    roles = selector.select(candidates, idle=machine.state == State.IDLE)
+    """Une image, comme dans app.py : rôles des mains, reprise éventuelle, puis la main pilote
+    seule à la machine."""
+    roles = selector.select(candidates, idle=machine.state == State.IDLE, t_ms=t)
+    events = []
+    if roles.takeover:
+        events += machine.take_over(t)
     if roles.pilot is None:
-        return machine.update(t, None, None)
+        return events + machine.update(t, None, None)
     c = candidates[roles.pilot]
-    return machine.update(t, features_for(c.open_palm), (c.wrist[0], c.wrist[1]))
+    return events + machine.update(t, features_for(c.open_palm), (c.wrist[0], c.wrist[1]))
 
 
-@pytest.mark.parametrize("other_open", [False, True])
-def test_pilot_leaves_and_the_other_hand_never_takes_control(other_open):
-    """La main pilote sort du champ ; l'autre main reste visible, ouverte ou non, bien au-delà
-    du retour en veille (1 s) et de hold_ms : AirDesk ne s'active pas avec elle. Le contrôle
-    ne revient que quand la main pilote réapparaît et fait elle-même le geste d'activation."""
-    selector = HandSelector(preferred="right", max_jump=1.5)
-    machine = GestureStateMachine(ENGAGEMENT, PinchConfig(), pointer=POINTER)
-    left = hand(0.30, 0.50, "left", open_palm=other_open)
-
+def activate_right(selector, machine, left):
     t = 0
-    while t <= 400:  # activation par la main droite
+    while t <= 400:
         run_frame(selector, machine, t, [hand(0.60, 0.50, "right", open_palm=True), left])
         t += 33
     assert machine.state == State.ACTIVE
+    assert selector.pilot_side == "right"
+    return t
 
+
+def test_other_hand_without_the_activation_gesture_never_takes_control():
+    """La main pilote sort du champ ; la gauche reste visible, NON ouverte : retour en veille
+    et aucun mouvement venu d'elle."""
+    selector = HandSelector(preferred="right", max_jump=1.5, takeover_hold_ms=300)
+    machine = GestureStateMachine(ENGAGEMENT, PinchConfig(), pointer=POINTER)
+    left = hand(0.30, 0.50, "left", open_palm=False)
+    t = activate_right(selector, machine, left)
     events = []
-    while t <= 4000:  # la main droite sort du champ ; la gauche reste 3,6 s
+    while t <= 4000:
         events += run_frame(selector, machine, t, [left])
         t += 33
-    assert machine.state == State.IDLE  # retour en veille après la perte de la pilote
-    assert events == []  # et aucun mouvement, aucun clic venus de la main gauche
+    assert machine.state == State.IDLE
+    assert events == []
 
-    while t <= 4500:  # la main droite revient, ouverte : activation complète
-        run_frame(selector, machine, t, [left, hand(0.60, 0.50, "right", open_palm=True)])
+
+def test_other_hand_pilots_after_its_own_activation_when_the_dominant_is_absent():
+    selector = HandSelector(preferred="right", max_jump=1.5, takeover_hold_ms=300)
+    machine = GestureStateMachine(ENGAGEMENT, PinchConfig(), pointer=POINTER)
+    left = hand(0.30, 0.50, "left", open_palm=True)
+    t = activate_right(selector, machine, left)
+    while t <= 1200:  # la droite sort ; tant que la machine est active, la gauche n'agit pas
+        assert run_frame(selector, machine, t, [left]) == []
         t += 33
+    while t <= 2000:  # veille, puis la gauche ouverte fait le geste d'activation (300 ms)
+        run_frame(selector, machine, t, [left])
+        t += 33
+    assert machine.state == State.ACTIVE
+    assert selector.pilot_side == "left"
+
+
+def test_dominant_takes_over_only_after_its_activation_gesture():
+    """La gauche pilote ; la droite revient. Posée au repos (pas ouverte), elle ne coupe pas
+    la gauche ; ouverte dans la zone pendant 300 ms, elle reprend la main."""
+    selector = HandSelector(preferred="right", max_jump=1.5, takeover_hold_ms=300)
+    machine = GestureStateMachine(ENGAGEMENT, PinchConfig(), pointer=POINTER)
+    left = hand(0.30, 0.50, "left", open_palm=True)
+    t = 0
+    while t <= 400:  # droite absente : la gauche s'active
+        run_frame(selector, machine, t, [left])
+        t += 33
+    assert machine.state == State.ACTIVE and selector.pilot_side == "left"
+    resting_right = hand(0.70, 0.90, "right", open_palm=False, in_zone=False)
+    for _ in range(30):  # 1 s : la droite au repos ne change rien
+        run_frame(selector, machine, t, [left, resting_right])
+        t += 33
+    assert selector.pilot_side == "left"
+    calling_right = hand(0.70, 0.50, "right", open_palm=True)
+    takeover_at = None
+    while t <= 3000 and takeover_at is None:
+        roles = selector.select([left, calling_right], idle=False, t_ms=t)
+        if roles.takeover:
+            takeover_at = t
+        t += 33
+    assert takeover_at is not None
+    assert selector.pilot_side == "right"
+    assert not selector.backup_piloting()
+
+
+def test_takeover_releases_a_drag_of_the_other_hand():
+    machine = GestureStateMachine(ENGAGEMENT, PinchConfig(), pointer=POINTER)
+    machine.state = State.DRAGGING
+    assert machine.take_over(0) == [Release()]
     assert machine.state == State.ACTIVE
 
 
@@ -212,3 +280,13 @@ def test_idle_with_the_pilot_found_searches_one_hand_even_beside_the_other():
     """Les deux mains visibles et la main pilote trouvée : inutile de chercher 2 mains."""
     policy = TrackerModePolicy("right")
     assert policy.hands_to_search(0, True, pilot_found=True, other_hand_seen=True) == 1
+
+
+def test_backup_pilot_searches_two_hands_to_see_the_dominant_return():
+    """L'autre main pilote : 2 mains à chaque image (~10 ms de plus), sinon le modèle 1 main
+    resterait accroché à elle et ne verrait jamais revenir la main dominante."""
+    policy = TrackerModePolicy("right")
+    assert policy.hands_to_search(0, False, pilot_found=True, other_hand_seen=False,
+                                  backup_pilot=True) == 2
+    assert policy.hands_to_search(33, True, pilot_found=True, other_hand_seen=False,
+                                  backup_pilot=True) == 2

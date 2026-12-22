@@ -11,6 +11,11 @@
 #
 # pinch:
 #   enter: 0.22
+#
+# Main dominante de la personne qui utilise cette machine (l'option --hand prime) :
+#
+# hand:
+#   preferred: left
 
 camera:
   # Index de la webcam (0, 1, 2...). L'index 0 est parfois une carte d'acquisition

@@ -12,6 +12,9 @@ from pynput.mouse import Button, Controller
 from airdesk.actuator.base import Actuator
 from airdesk.actuator.screen import ScreenRect
 
+# Boutons de la machine à états -> boutons de pynput.
+BUTTONS = {"left": Button.left, "right": Button.right}
+
 
 class MouseActuator(Actuator):
     def __init__(self, pixels_per_frame_width: float, screen: ScreenRect | None = None):
@@ -24,11 +27,13 @@ class MouseActuator(Actuator):
     def move_to(self, x_px: int, y_px: int) -> None:
         self._mouse.position = (x_px, y_px)
 
-    def click(self) -> None:
-        self._mouse.click(Button.left, 1)
+    def click(self, button: str = "left", count: int = 1) -> None:
+        # count = 2 : pynput envoie deux clics rapides, que le système voit comme un
+        # double-clic (même point, bien sous son délai de double-clic).
+        self._mouse.click(BUTTONS[button], count)
 
-    def press(self) -> None:
-        self._mouse.press(Button.left)
+    def press(self, button: str = "left") -> None:
+        self._mouse.press(BUTTONS[button])
 
-    def release(self) -> None:
-        self._mouse.release(Button.left)
+    def release(self, button: str = "left") -> None:
+        self._mouse.release(BUTTONS[button])

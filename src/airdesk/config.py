@@ -10,7 +10,7 @@ Trois niveaux, du plus faible au plus fort :
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
 import yaml
@@ -34,7 +34,6 @@ class EngagementConfig:
 class PinchConfig:
     enter: float = 0.25
     exit: float = 0.40
-    click_max_ms: float = 300
     # Règle anti-poing (voir interpretation/pinch_rules.py). Valeurs par défaut du code =
     # comportement d'origine ; les valeurs en service sont dans config/gestures.yaml.
     rule: str = "A"
@@ -60,17 +59,34 @@ class PinchConfig:
     release_fast_margin: float = 0.0
     # Vitesse du poignet maximale au contact (tailles de main / s). 0 = pas de condition.
     max_contact_speed: float = 0.0
-    # Mode de clic : "release" (clic émis au relâchement, d'origine) ou "press" (comme une
-    # souris : Press dès le contact confirmé, Release au relâchement ; le système distingue
-    # clic et glisser). En mode press :
-    click_mode: str = "release"
-    min_press_frames: int = 2  # images de pincement d'affilée avant Press (anti-glitch)
-    drag_threshold: float = 0.15  # tailles de main : au-delà, le curseur suit (glisser)
-    drag_catchup_ms: float = 100  # rattrapage progressif du curseur au début du glisser
-    # Double-clic aimanté (mode press, pointage absolu) : un 2e Press à moins de
-    # double_click_ms du précédent et à moins de double_click_snap tailles de main de son point
-    # de contact est émis au pixel du 1er clic. Dans gestures.yaml, double_click_ms "auto" =
-    # délai de double-clic du système (lu par app.py). double_click_snap 0 = pas d'aimant.
+    # Utilisé seulement par l'analyse des jeux de données (gesture_analysis : un épisode plus
+    # court que ça compte comme un « faux clic »). La machine à états ne s'en sert plus.
+    click_max_ms: float = 300
+    min_press_frames: int = 2  # images de contact d'affilée avant de décider (anti-glitch)
+    # --- Vocabulaire à trois pincements (2026-12-22, voir state_machine.py) ---
+    # Pincement pouce-index tenu au moins ce temps : double-clic (une fois par pincement).
+    # Doit rester AU-DESSUS du délai de double-clic du système, sinon triple-clic.
+    long_press_ms: float = 700
+    # Mesure pouce-majeur : "ratio" (pinch_middle, 2D) ou "ratio3d" (pinch_middle_3d).
+    middle_measure: str = "ratio"
+    middle_enter: float = 0.10  # majeur en contact sous ce seuil
+    middle_exit: float = 0.40  # fin du clic droit au-dessus
+    middle_far: float = 0.20  # majeur « nettement loin » au-dessus : index seul sans attendre
+    index_far: float = 0.20  # index « nettement loin » au-dessus : majeur seul sans attendre
+    # Le majeur doit se RAPPROCHER du pouce au contact (baisse de la mesure par seconde, sur
+    # 200 ms) pour « trois doigts » et « clic droit ». 0 = pas de condition.
+    min_middle_closing_speed: float = 0.0
+    # Attente maximale (images) d'un cas ambigu avant de décider. En cas de doute : index.
+    decide_frames: int = 3
+    # Anti-poing des trois doigts : "free" (un doigt libre, annulaire ou auriculaire, non
+    # replié) ou "pinching" (index ET majeur non repliés vers la paume, extension >=
+    # pinching_min_extension ; à combiner avec la vitesse de fermeture du majeur).
+    three_finger_guard: str = "free"
+    pinching_min_extension: float = 0.55
+    # Double-clic aimanté (pointage absolu) : un 2e clic gauche à moins de double_click_ms
+    # du précédent et à moins de double_click_snap tailles de main de son point de contact
+    # est émis au pixel du 1er clic. Dans gestures.yaml, double_click_ms "auto" = délai de
+    # double-clic du système (lu par app.py). double_click_snap 0 = pas d'aimant.
     double_click_ms: float | str = 500
     double_click_snap: float = 0.0
     # Relâchement relatif : remontée de la mesure au-dessus de son minimum pendant l'appui,
@@ -235,7 +251,7 @@ def load_config(path: Path | None = None, local_path: Path | None = LOCAL_CONFIG
 
     return Config(
         engagement=EngagementConfig(**raw.get("engagement", {})),
-        pinch=PinchConfig(**raw.get("pinch", {})),
+        pinch=PinchConfig(**known_settings(PinchConfig, raw.get("pinch", {}), "pinch")),
         pointer=PointerConfig(**pointer_raw),
         filter=filter_modes(raw.get("filter", {})),
         camera=CameraConfig(**raw.get("camera", {})),
@@ -243,6 +259,30 @@ def load_config(path: Path | None = None, local_path: Path | None = LOCAL_CONFIG
         quality=QualityConfig(**raw.get("quality", {})),
         hand=HandConfig(**raw.get("hand", {})),
     )
+
+
+# Réglages supprimés (vocabulaire à trois pincements, 2026-12-22) : encore présents dans un
+# ancien local.yaml, ils sont ignorés avec un avertissement au lieu de faire planter.
+REMOVED_SETTINGS = {"click_mode", "drag_threshold", "drag_catchup_ms"}
+
+
+def known_settings(cls, values: dict, section: str) -> dict:
+    """Garde les clés connues de la dataclass `cls` ; prévient pour les réglages supprimés.
+
+    Une clé inconnue qui n'est pas un réglage supprimé reste une erreur (faute de frappe).
+    """
+    names = set()
+    for f in fields(cls):
+        names.add(f.name)
+    kept = {}
+    for key, value in (values or {}).items():
+        if key in names:
+            kept[key] = value
+        elif key in REMOVED_SETTINGS:
+            print(f"Réglage {section}.{key} ignoré : il n'existe plus (voir docs/journal.md).")
+        else:
+            kept[key] = value  # dataclass refusera la clé : erreur explicite
+    return kept
 
 
 def filter_modes(raw: dict) -> FilterModes:
@@ -283,6 +323,15 @@ def apply_cli_overrides(
     if height is not None:
         changes["height"] = height
     return replace(camera, **changes)
+
+
+def apply_hand_override(hand: HandConfig, preferred: str | None = None) -> HandConfig:
+    """Option --hand de la ligne de commande : elle prime sur gestures.yaml et local.yaml."""
+    if preferred is None:
+        return hand
+    if preferred not in ("right", "left", "any"):
+        raise ValueError(f"Main inconnue : '{preferred}'. Choix : right, left.")
+    return replace(hand, preferred=preferred)
 
 
 def save_local_section(path: Path, section: str, values: dict) -> None:

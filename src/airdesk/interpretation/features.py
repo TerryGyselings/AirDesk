@@ -23,6 +23,7 @@ WRIST = 0
 THUMB_TIP = 4
 INDEX_TIP = 8
 MIDDLE_MCP = 9
+MIDDLE_TIP = 12
 
 # (articulation PIP, bout) pour index, majeur, annulaire, auriculaire
 FINGERS = [(6, 8), (10, 12), (14, 16), (18, 20)]
@@ -68,6 +69,13 @@ class HandFeatures:
     # Hypothèse (usage réel) : main de profil, le pouce passe DEVANT l'index pour la caméra :
     # en 2D ils semblent se toucher, en profondeur ils restent séparés.
     pinch_ratio_3d: float
+    # Pouce-MAJEUR (clic droit, glisser à trois doigts) : distance bout du pouce -> bout du
+    # majeur / taille de main, en 2D (même calcul que pinch_ratio) et en 3D. Valeur par
+    # défaut 1.0 = « majeur loin du pouce » (descripteurs construits à la main, tests).
+    # ATTENTION (sessions v4) : main de profil, le bout du majeur paraît collé au pouce en 2D
+    # (médiane 0,13-0,17 en visant la gauche) sans le toucher : voir docs/journal.md.
+    pinch_middle: float = 1.0
+    pinch_middle_3d: float = 1.0
 
 
 def distance_2d(a: Point, b: Point) -> float:
@@ -204,8 +212,9 @@ def palm_facing(homogeneous: list[Point]) -> float:
     return abs(nz) / length
 
 
-def pinch_ratio_3d(homogeneous: list[Point]) -> float:
-    """Distance 3D bout du pouce -> bout de l'index / taille de main 3D (unités homogènes).
+def pinch_ratio_3d(homogeneous: list[Point], tip: int = INDEX_TIP) -> float:
+    """Distance 3D bout du pouce -> bout du doigt `tip` (index par défaut, MIDDLE_TIP pour le
+    majeur) / taille de main 3D (unités homogènes).
 
     Fonctionne aussi sur des points déjà normalisés (jeux de données) : le rapport ne dépend
     pas de l'échelle.
@@ -213,7 +222,7 @@ def pinch_ratio_3d(homogeneous: list[Point]) -> float:
     hand_size = distance_3d(homogeneous[WRIST], homogeneous[MIDDLE_MCP])
     if hand_size < 1e-6:
         hand_size = 1e-6
-    return distance_3d(homogeneous[THUMB_TIP], homogeneous[INDEX_TIP]) / hand_size
+    return distance_3d(homogeneous[THUMB_TIP], homogeneous[tip]) / hand_size
 
 
 def wrist_speed(
@@ -277,6 +286,7 @@ def compute_features(
         hand_size = 1e-6
 
     pinch_ratio = distance_2d(landmarks[THUMB_TIP], landmarks[INDEX_TIP]) / hand_size
+    pinch_middle = distance_2d(landmarks[THUMB_TIP], landmarks[MIDDLE_TIP]) / hand_size
 
     extended = 0
     for i in range(len(FINGERS)):
@@ -304,4 +314,6 @@ def compute_features(
         palm_width=palm_width(homogeneous),
         palm_facing=palm_facing(homogeneous),
         pinch_ratio_3d=pinch_ratio_3d(homogeneous),
+        pinch_middle=pinch_middle,
+        pinch_middle_3d=pinch_ratio_3d(homogeneous, MIDDLE_TIP),
     )

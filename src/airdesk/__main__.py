@@ -34,6 +34,13 @@ def main() -> None:
         "--no-preview", action="store_true", help="sans la fenêtre de debug"
     )
     parser.add_argument(
+        "--hand",
+        choices=["right", "left"],
+        default=None,
+        help="main dominante, qui pilote dès qu'elle est visible (défaut : hand.preferred "
+             "de gestures.yaml / local.yaml)",
+    )
+    parser.add_argument(
         "--log",
         action="store_true",
         help="enregistre les mesures de chaque image dans data/logs/ (nombres seulement)",
@@ -53,6 +60,7 @@ def main() -> None:
             dry_run=args.dry_run,
             show_preview=not args.no_preview,
             log=args.log,
+            hand_side=args.hand,
         )
     except KeyboardInterrupt:
         pass

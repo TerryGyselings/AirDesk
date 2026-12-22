@@ -19,29 +19,49 @@ pinch:
   # "exit" > "enter" évite les relâchements involontaires pendant un glisser.
   enter: 0.25
   exit: 0.40
-  # Mode de clic :
-  # - press (comme une souris) : Press dès le contact confirmé, Release au relâchement ; le
-  #   curseur reste figé pendant l'appui tant que la main ne s'éloigne pas de drag_threshold.
-  #   C'est le système qui distingue clic, double-clic et glisser. Latence du clic : environ
-  #   min_press_frames images après le contact, au lieu de ~400 ms ;
-  # - release (d'origine, pour comparer) : clic émis au relâchement, glisser après
-  #   click_max_ms. Retour d'usage du 2026-11-24 : délai ressenti à chaque clic.
-  click_mode: press
-  # Mode press : images de pincement d'affilée avant le Press (anti-glitch du suivi).
+  # VOCABULAIRE À TROIS PINCEMENTS (2026-12-22, voir docs/journal.md) :
+  # - pouce-index BREF : clic gauche, émis dès le contact, au point du contact ;
+  # - pouce-index TENU long_press_ms : double-clic (une fois par pincement) ;
+  # - pouce-majeur : clic droit, dès le contact ;
+  # - pouce + index + majeur : glisser (bouton enfoncé au contact, relâché à l'ouverture).
+  # Le curseur suit TOUJOURS la main (plus de gel, plus de rattrapage) ; les clics sont
+  # complets et épinglés au point du contact. Supprimés : click_mode, drag_threshold,
+  # drag_catchup_ms (ignorés avec un avertissement s'ils restent dans local.yaml).
+  # Images de contact d'affilée avant de décider (anti-glitch du suivi).
   min_press_frames: 2
-  # Mode press : distance (tailles de main) entre le point de contact et la main au-delà de
-  # laquelle l'appui devient un glisser. Le curseur suit la main en permanence, sauf bouton
-  # enfoncé sur place (il reste au point du clic, pour qu'aucun mini-glisser ne parte).
-  # Déplacement du poignet pendant 24 vrais clics de P01 (3 logs) : 20 sous 0,12, traîne
-  # 0,23 / 0,34 / 0,36 / 0,50. À ajuster avec
-  # scripts/analyse_log.py (déplacement pendant les clics, saut au début des glisser).
-  drag_threshold: 0.15
-  # Mode press : à la fin du gel (début d'un glisser, fin d'un clic), le curseur rejoint la
-  # main en ce temps (ms) au lieu de sauter du point figé à la main (pointage absolu).
-  # 0 = saut direct.
-  drag_catchup_ms: 100
-  # Mode press, pointage absolu : double-clic aimanté. Un 2e Press à moins de
-  # double_click_ms du Press précédent ET à moins de double_click_snap tailles de main de son
+  # Durée tenue (ms) du pincement pouce-index pour le double-clic. Durée Press -> Release de
+  # 262 clics (8 logs en mode press) : médiane 172, P90 421, P95 579, P99 1 406 ; 0 clic
+  # entre 700 et 800 ms. Clics qui seraient devenus des doubles-clics : 500 -> 19 (7,3 %),
+  # 600 -> 12, 700 -> 11 (4,2 %), 1000 -> 6. Doit DÉPASSER le délai de double-clic du
+  # système (500 ms), sinon le clic du contact + le double-clic = triple-clic.
+  long_press_ms: 700
+  # Mesure pouce-majeur : ratio (2D) ou ratio3d. ATTENTION (sessions v4, main droite) : de
+  # profil, le majeur paraît collé au pouce en 2D (pincements index visés à GAUCHE :
+  # pinch_middle médiane 0,13-0,17 ; 0,24 en 3D). À départager par l'enregistrement v5.
+  middle_measure: ratio
+  # SEUILS PROVISOIRES PRUDENTS (en attendant v5) : en cas de doute, clic gauche, jamais
+  # trois doigts. Majeur en contact sous middle_enter ; « nettement loin » au-dessus de
+  # middle_far (index seul décidé sans attendre) ; entre les deux : attente de decide_frames
+  # images, puis index. index_far : symétrique pour le clic droit.
+  middle_enter: 0.10
+  middle_exit: 0.40
+  middle_far: 0.20
+  index_far: 0.20
+  # Trois doigts et clic droit exigent que le majeur se RAPPROCHE du pouce au contact
+  # (baisse de la mesure par seconde, sur 200 ms, comme la règle F) : de profil, le majeur
+  # est déjà à côté du pouce sans bouger. 0 = pas de condition.
+  min_middle_closing_speed: 0.4
+  # Attente maximale d'un cas ambigu (images, ≈ 100 ms à 30 i/s).
+  decide_frames: 3
+  # Anti-poing des trois doigts : free = annulaire ou auriculaire non replié (règle des
+  # doigts libres) ; pinching = index ET majeur non repliés vers la paume (extension >=
+  # pinching_min_extension). Beaucoup de gens replient annulaire et auriculaire en pinçant à
+  # trois doigts : à départager par v5. Sessions v4 (index) : « index >= 0,55 » accepte 5,5 %
+  # des images de poing contre 1,6 % pour la règle des doigts libres.
+  three_finger_guard: free
+  pinching_min_extension: 0.55
+  # Pointage absolu : double-clic aimanté (deux tapes rapides). Un 2e clic gauche à moins de
+  # double_click_ms du clic précédent ET à moins de double_click_snap tailles de main de son
   # point de contact est émis au pixel exact du 1er clic (Windows exige ±2 px). auto = délai
   # de double-clic du système (Windows : GetDoubleClickTime, 500 ms par défaut).
   # double_click_snap : entre deux tapes, la main se déplace de 1 à 21 px (3 logs en mode
@@ -49,9 +69,13 @@ pinch:
   # main). 0,08 (45 à 56 px) laisse une marge d'environ x2. 0 = pas d'aimant.
   double_click_ms: auto
   double_click_snap: 0.08
-  # Mode release : un pincement plus court que ça = clic. Plus long = saisie (glisser).
+  # N'est plus utilisé par la machine à états : seulement par l'analyse des jeux de données
+  # (scripts/analyse_gestures.py, un épisode plus court = un « faux clic »).
   click_max_ms: 400
   # Règle anti-poing (poing fermé = pouce sur l'index replié = faux pincement).
+  # 2026-12-22 : « autre doigt » = doigt LIBRE, qui ne participe pas au geste (index :
+  # majeur, annulaire, auriculaire ; majeur : index, annulaire, auriculaire ; trois doigts :
+  # voir three_finger_guard). Pour l'index, c'est la règle d'origine.
   # A = d'origine (mesure seule) ; B = A + index tendu ;
   # C = B + au moins un autre doigt non replié ; D = A + au moins un autre doigt non replié
   # (sans condition sur l'index) ; B3D / C3D / D3D = idem avec la profondeur.
@@ -96,7 +120,8 @@ pinch:
   # glisser pendant une traversée peut déplacer ou déposer quelque chose.
   # 2es tapes de double-clic : poignet 0,08 à 0,68, loin du seuil.
   max_contact_speed: 1.8
-  # Relâchement RELATIF (mode press, appui sur place seulement) : relâchement quand la mesure
+  # Relâchement RELATIF (pincement pouce-index tenu, jamais pendant un glisser) : relâchement
+  # quand la mesure
   # remonte de plus de release_rise au-dessus de son minimum depuis le contact (et au-dessus
   # de enter), sans attendre exit. Sépare deux tapes rapides fusionnées (log 16-35-12 :
   # 0,11 -> 0,392 -> 0,128 à 13 250 ms ; 0,162 -> 0,338 -> 0,105 à 58 375 ms). Simulation
@@ -147,9 +172,10 @@ pinch:
   only_in_zone: true
 
 hand:
-  # Main PILOTE : seule une main de ce côté active et pilote (right, left ; any = n'importe
-  # laquelle, ancien comportement). L'autre main est une main d'appoint, sans effet seule
-  # (Guiard, 1987 ; voir interpretation/hand_selection.py).
+  # Main DOMINANTE (right, left ; any = n'importe laquelle). L'option --hand prime. Elle
+  # pilote dès qu'elle est visible. L'autre main ne pilote que si la dominante est absente,
+  # après avoir fait elle-même le geste d'activation ; la dominante qui revient et s'active
+  # reprend la main (Guiard, 1987 ; voir interpretation/hand_selection.py).
   preferred: right
   # Une fois actif, on suit la main pilote par continuité ; un saut du poignet plus grand que
   # ça (en tailles de main, d'une image à l'autre) = main pilote perdue.

@@ -3,16 +3,25 @@
 import pytest
 
 from airdesk.interpretation.pinch_rules import (
+    AMBIGUOUS,
     BLOCK_CLOSING,
     BLOCK_MOTION,
     BLOCK_OTHER_FINGERS,
     BLOCK_PALM,
+    BLOCK_PINCHING_FOLDED,
     BLOCK_RATIO,
+    GESTURE_INDEX,
+    GESTURE_MIDDLE,
+    GESTURE_THREE,
     RULES,
     ClosingSpeed,
+    ContactThresholds,
     PinchHysteresis,
     RuleThresholds,
+    classify_contact,
+    decide_gesture,
     entry_block_reason,
+    free_finger_open,
     pinch_candidate,
     pinch_measure,
     rule_has_entry_condition,
@@ -456,3 +465,74 @@ def test_no_grace_without_a_second_tap_candidate():
     frames = [(0, 0.10, 2.0), (33, 0.50, -1.0), (64, 0.20, 0.32)]
     assert run_f(h, frames, candidate=False) == [("start", 0), ("end", 33)]
     assert h.last_block == BLOCK_CLOSING
+
+
+# --- Trois pincements : discrimination et doigts libres ------------------------------------------
+
+
+CT = ContactThresholds(enter=0.25, middle_enter=0.10, middle_far=0.20, index_far=0.20)
+
+
+@pytest.mark.parametrize("index, middle, expected", [
+    (0.10, 0.05, GESTURE_THREE),
+    (0.10, 0.80, GESTURE_INDEX),
+    (0.80, 0.05, GESTURE_MIDDLE),
+    (0.10, 0.15, AMBIGUOUS),  # le majeur arrive peut-être
+    (0.80, 0.80, None),
+])
+def test_classify_contact(index, middle, expected):
+    assert classify_contact(index, middle, CT) == expected
+
+
+def test_index_far_margin_only_matters_above_enter():
+    """index_far n'a d'effet que s'il dépasse enter : l'index hors contact (>= enter) mais
+    pas « nettement loin » laisse un doute. Avec index_far 0,20 < enter 0,25 (seuils
+    provisoires), le majeur seul est décidé dès que l'index ne touche pas."""
+    wide = ContactThresholds(enter=0.25, middle_enter=0.10, middle_far=0.20, index_far=0.35)
+    assert classify_contact(0.30, 0.05, wide) == AMBIGUOUS
+    assert classify_contact(0.30, 0.05, CT) == GESTURE_MIDDLE
+
+
+def decide(index_in, middle_in, index, middle, frames, closing_ok=True):
+    return decide_gesture(index_in, middle_in, index, middle, closing_ok, frames, 2, 3, CT)
+
+
+def test_decide_waits_for_the_anti_glitch_frames():
+    assert decide(True, False, 0.1, 0.9, frames=1) == AMBIGUOUS
+    assert decide(True, False, 0.1, 0.9, frames=2) == GESTURE_INDEX
+
+
+def test_decide_waits_in_doubt_then_chooses_the_index():
+    assert decide(True, False, 0.1, 0.15, frames=2) == AMBIGUOUS
+    assert decide(True, False, 0.1, 0.15, frames=3) == GESTURE_INDEX
+
+
+def test_decide_three_fingers_needs_the_middle_closing():
+    assert decide(True, True, 0.1, 0.05, frames=2) == GESTURE_THREE
+    assert decide(True, True, 0.1, 0.05, frames=2, closing_ok=False) == AMBIGUOUS
+    assert decide(True, True, 0.1, 0.05, frames=3, closing_ok=False) == GESTURE_INDEX
+
+
+def test_decide_middle_alone_and_nothing():
+    assert decide(False, True, 0.8, 0.05, frames=2) == GESTURE_MIDDLE
+    assert decide(False, True, 0.8, 0.05, frames=3, closing_ok=False) is None
+
+
+def test_free_fingers_depend_on_the_gesture():
+    # Annulaire et auriculaire repliés, index et majeur tendus.
+    extensions = (1.0, 1.0, 0.4, 0.4)
+    assert free_finger_open(extensions, (1, 2, 3), 0.65)  # index : le majeur est libre
+    assert free_finger_open(extensions, (0, 2, 3), 0.65)  # majeur : l'index est libre
+    assert not free_finger_open(extensions, (2, 3), 0.65)  # trois doigts : rien de libre
+
+
+def test_pinching_guard_checks_the_fingers_that_pinch():
+    thresholds = RuleThresholds(enter=0.25, folded_below=0.65, pinching_min_extension=0.55)
+    folded_ring = (0.9, 0.9, 0.4, 0.4)
+    assert entry_block_reason("D", 0.1, folded_ring, folded_ring, thresholds,
+                              free_fingers=(2, 3)) == BLOCK_OTHER_FINGERS
+    assert entry_block_reason("D", 0.1, folded_ring, folded_ring, thresholds,
+                              free_fingers=(2, 3), pinching_fingers=(0, 1)) is None
+    fist = (0.4, 0.4, 0.4, 0.4)
+    assert entry_block_reason("D", 0.1, fist, fist, thresholds, free_fingers=(2, 3),
+                              pinching_fingers=(0, 1)) == BLOCK_PINCHING_FOLDED

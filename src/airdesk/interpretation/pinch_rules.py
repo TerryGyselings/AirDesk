@@ -17,6 +17,12 @@ des doigts (voir features.py) :
 F et F3D testent une hypothèse issue de l'usage réel : une main qui pivote de profil (en
 allant viser la gauche de l'écran) voit son pouce passer DEVANT l'index pour la caméra, sans
 geste de fermeture ; un vrai pincement, lui, rapproche activement les doigts.
+
+Vocabulaire à trois pincements (2026-12-22) : pouce-index (clic, double-clic si tenu),
+pouce-majeur (clic droit), pouce + index + majeur (glisser). La règle anti-poing devient
+« au moins un doigt LIBRE non replié », les doigts libres étant ceux qui ne pincent pas
+(FREE_FINGERS) ; pour l'index, c'est exactement l'ancienne règle. `classify_contact` et
+`decide_gesture` disent quel geste les doigts en contact désignent.
 """
 
 from __future__ import annotations
@@ -53,6 +59,24 @@ BLOCK_INDEX = "index"  # index pas assez tendu (règles B, C)
 BLOCK_OTHER_FINGERS = "autres_doigts"  # majeur, annulaire et auriculaire repliés (poing)
 BLOCK_CLOSING = "fermeture"  # doigts qui ne se ferment pas assez vite (règles F, F3D)
 BLOCK_MOTION = "mouvement"  # poignet trop rapide au contact (max_contact_speed)
+BLOCK_PINCHING_FOLDED = "doigts_replies"  # 3 doigts, garde « pinching » : doigt replié
+
+# Les trois pincements, et les doigts qui ne pincent pas (« libres ») pour chacun.
+# Indices des doigts dans les extensions : 0 index, 1 majeur, 2 annulaire, 3 auriculaire.
+GESTURE_INDEX = "index"  # pouce-index : clic gauche (double-clic si tenu)
+GESTURE_MIDDLE = "middle"  # pouce-majeur : clic droit
+GESTURE_THREE = "three"  # pouce + index + majeur : glisser
+AMBIGUOUS = "ambiguous"  # un doigt en contact, l'autre ni loin ni en contact
+FREE_FINGERS = {
+    GESTURE_INDEX: (1, 2, 3),
+    GESTURE_MIDDLE: (0, 2, 3),
+    GESTURE_THREE: (2, 3),
+}
+PINCHING_FINGERS = {
+    GESTURE_INDEX: (0,),
+    GESTURE_MIDDLE: (1,),
+    GESTURE_THREE: (0, 1),
+}
 
 
 @dataclass(frozen=True)
@@ -77,6 +101,8 @@ class RuleThresholds:
     # moins de closing_grace_ms après la fin du pincement précédent (2e tape d'un double-clic,
     # voir PinchHysteresis). 0 = pas d'exemption.
     closing_grace_ms: float = 0.0
+    # Garde « pinching » (trois doigts) : extension minimale des doigts qui pincent.
+    pinching_min_extension: float = 0.55
 
 
 def rule_has_entry_condition(rule: str) -> bool:
@@ -100,6 +126,8 @@ def entry_block_reason(
     closing_speed_3d: float | None = None,
     wrist_speed: float | None = None,
     skip_closing: bool = False,
+    free_fingers: tuple[int, ...] = (1, 2, 3),
+    pinching_fingers: tuple[int, ...] | None = None,
 ) -> str | None:
     """Pourquoi la règle refuse d'entrer en pincement : None si elle accepte, sinon la PREMIÈRE
     condition qui manque (BLOCK_RATIO, BLOCK_PALM, BLOCK_MOTION, BLOCK_INDEX,
@@ -112,6 +140,11 @@ def entry_block_reason(
     `wrist_speed` inconnue (main qui vient d'apparaître) ne bloque pas.
     `skip_closing` : la condition de fermeture (F / F3D) n'est pas exigée (exemption juste
     après un relâchement, voir PinchHysteresis) ; les autres conditions restent.
+    `free_fingers` : doigts qui ne pincent pas, dont l'un doit être ouvert (règles C, D, F...) ;
+    par défaut majeur, annulaire, auriculaire (pincement pouce-index, règle d'origine).
+    `pinching_fingers` : si donné, la garde anti-poing devient « ces doigts (ceux qui pincent)
+    ne sont pas repliés vers la paume » (extension >= pinching_min_extension), au lieu du
+    doigt libre ouvert. Variante proposée pour les trois doigts (three_finger_guard).
     """
     if rule not in RULE_CONDITIONS:
         raise ValueError(f"Règle inconnue : '{rule}'. Choix possibles : {', '.join(RULES)}.")
@@ -140,8 +173,13 @@ def entry_block_reason(
     if needs_index and not values[0] > min_index:
         return BLOCK_INDEX
 
-    if needs_other_finger and not other_finger_open(values, folded_below):
-        return BLOCK_OTHER_FINGERS
+    if needs_other_finger:
+        if pinching_fingers is not None:
+            for i in pinching_fingers:
+                if values[i] < thresholds.pinching_min_extension:
+                    return BLOCK_PINCHING_FOLDED
+        elif not free_finger_open(values, free_fingers, folded_below):
+            return BLOCK_OTHER_FINGERS
 
     if skip_closing:
         return None
@@ -172,15 +210,102 @@ def pinch_candidate(
     return reason is None
 
 
-def other_finger_open(extensions: tuple[float, ...], folded_below: float) -> bool:
-    """Vrai si au moins un doigt parmi majeur, annulaire, auriculaire n'est pas replié.
+def free_finger_open(
+    extensions: tuple[float, ...], free_fingers: tuple[int, ...], folded_below: float
+) -> bool:
+    """Vrai si au moins un des doigts libres (ceux qui ne pincent pas) n'est pas replié.
 
     Un poing a tous ses doigts repliés ; un vrai pincement en laisse au moins un ouvert.
+    Sessions v4 (pincement pouce-index, doigts libres majeur / annulaire / auriculaire) :
+    98,9 % des images de pincement acceptées, 1,6 % des images de poing.
     """
-    for i in range(1, 4):
+    for i in free_fingers:
         if extensions[i] >= folded_below:
             return True
     return False
+
+
+def other_finger_open(extensions: tuple[float, ...], folded_below: float) -> bool:
+    """Règle d'origine (pincement pouce-index) : majeur, annulaire ou auriculaire ouvert."""
+    return free_finger_open(extensions, FREE_FINGERS[GESTURE_INDEX], folded_below)
+
+
+@dataclass(frozen=True)
+class ContactThresholds:
+    """Seuils de la discrimination index / majeur / trois doigts (gestures.yaml, pinch)."""
+
+    enter: float = 0.25  # index en contact sous ce seuil
+    middle_enter: float = 0.10  # majeur en contact sous ce seuil
+    middle_far: float = 0.20  # majeur nettement loin au-dessus
+    index_far: float = 0.20  # index nettement loin au-dessus
+
+
+def classify_contact(
+    index_value: float, middle_value: float, thresholds: ContactThresholds
+) -> str | None:
+    """Quel geste désignent les distances pouce-index et pouce-majeur, à cette image ?
+
+    - GESTURE_THREE : les deux doigts sous leur seuil d'entrée ;
+    - GESTURE_INDEX : index sous son seuil ET majeur nettement loin (> middle_far) ;
+    - GESTURE_MIDDLE : symétrique (majeur sous son seuil, index > index_far) ;
+    - AMBIGUOUS : un doigt en contact, l'autre entre son seuil et sa marge (il est peut-être
+      en train d'arriver : début d'un pincement à trois doigts) ;
+    - None : aucun doigt en contact.
+    Ne regarde que les distances : les conditions anti-poing et de vitesse sont ailleurs.
+    """
+    index_in = index_value < thresholds.enter
+    middle_in = middle_value < thresholds.middle_enter
+    if index_in and middle_in:
+        return GESTURE_THREE
+    if index_in:
+        if middle_value > thresholds.middle_far:
+            return GESTURE_INDEX
+        return AMBIGUOUS
+    if middle_in:
+        if index_value > thresholds.index_far:
+            return GESTURE_MIDDLE
+        return AMBIGUOUS
+    return None
+
+
+def decide_gesture(
+    index_in: bool,
+    middle_in: bool,
+    index_value: float,
+    middle_value: float,
+    middle_closing_ok: bool,
+    frames: int,
+    min_frames: int,
+    decide_frames: int,
+    thresholds: ContactThresholds,
+) -> str | None:
+    """Décision du geste pendant l'état « décision » (logique pure, testable).
+
+    `index_in` / `middle_in` : le contact de ce doigt est accepté (règle anti-poing, vitesse,
+    fermeture...). `middle_closing_ok` : le majeur s'est bien rapproché du pouce au contact
+    (min_middle_closing_speed). `frames` : images de contact depuis le début.
+
+    Renvoie GESTURE_INDEX / GESTURE_MIDDLE / GESTURE_THREE, AMBIGUOUS s'il faut encore
+    attendre, ou None si le contact ne donne rien (majeur seul sans fermeture, par ex.).
+    En cas de doute au bout de `decide_frames` images : l'index (jamais trois doigts).
+    """
+    if frames < min_frames:
+        return AMBIGUOUS  # anti-glitch : un contact d'une image ne fait rien
+    middle_ok = middle_in and middle_closing_ok
+    if index_in and middle_ok:
+        return GESTURE_THREE
+    if index_in and middle_value > thresholds.middle_far:
+        return GESTURE_INDEX
+    if middle_ok and index_value > thresholds.index_far:
+        return GESTURE_MIDDLE
+    if frames < decide_frames:
+        return AMBIGUOUS  # l'autre doigt arrive peut-être : on attend
+    # Délai écoulé : on prend ce qui est en contact, l'index en priorité.
+    if index_in:
+        return GESTURE_INDEX
+    if middle_ok:
+        return GESTURE_MIDDLE
+    return None
 
 
 def fingers_folded_for_rule(
@@ -196,6 +321,19 @@ def fingers_folded_for_rule(
     if use_3d:
         return not other_finger_open(extensions_3d, thresholds.folded_below_3d)
     return not other_finger_open(extensions, thresholds.folded_below)
+
+
+MIDDLE_MEASURES = ["ratio", "ratio3d"]
+
+
+def middle_measure(features, measure: str) -> float:
+    """Mesure pouce-majeur choisie (`middle_measure`) : pinch_middle (2D) ou pinch_middle_3d."""
+    if measure == "ratio":
+        return features.pinch_middle
+    if measure == "ratio3d":
+        return features.pinch_middle_3d
+    raise ValueError(f"Mesure du majeur inconnue : '{measure}'. "
+                     f"Choix possibles : {', '.join(MIDDLE_MEASURES)}.")
 
 
 def pinch_measure(features, measure: str) -> float:
@@ -320,6 +458,14 @@ class PinchHysteresis:
         self.min_value: float | None = None  # minimum de la mesure depuis le contact
         self.last_end_ms: float | None = None  # fin du dernier pincement (exemption F / F3D)
 
+    def reset_contact(self) -> None:
+        """Oublie le pincement en cours sans oublier la fin du précédent (`last_end_ms`,
+        exemption de la 2e tape) : quand un autre doigt a pris le rôle du geste."""
+        self.pinched = False
+        self.release_ms = None
+        self.last_block = None
+        self.min_value = None
+
     @property
     def releasing(self) -> bool:
         return self.pinched and self.release_ms is not None
@@ -336,6 +482,8 @@ class PinchHysteresis:
         wrist_speed: float | None = None,
         allow_rise_release: bool = False,
         second_tap_candidate: bool = False,
+        free_fingers: tuple[int, ...] = (1, 2, 3),
+        pinching_fingers: tuple[int, ...] | None = None,
     ) -> str | None:
         if not self.pinched:
             # Exemption F / F3D : 2e tape d'un double-clic, juste après un relâchement ET
@@ -348,6 +496,7 @@ class PinchHysteresis:
             self.last_block = entry_block_reason(
                 self.rule, pinch_value, extensions, extensions_3d, self.thresholds,
                 palm_width, closing_speed, closing_speed_3d, wrist_speed, skip_closing,
+                free_fingers, pinching_fingers,
             )
             if self.last_block is None:
                 self.pinched = True

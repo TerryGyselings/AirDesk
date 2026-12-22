@@ -9,7 +9,8 @@ Projet innovation-recherche — ESIR, Université de Rennes (2026-2027).
 - Suivi de la main en temps réel (MediaPipe Hand Landmarker, 21 points)
 - Lissage du curseur par filtre 1€
 - Machine à états d'engagement : rien ne se passe tant que la main ouverte n'est pas montrée
-- Pointage relatif (comme un pavé tactile), clic et glisser-déposer par pincement
+- Pointage absolu ou relatif ; clic, double-clic, clic droit et glisser par trois pincements
+- Main droite ou main gauche (`--hand`)
 - Fenêtre de debug : squelette de la main, état, images/s, temps de traitement
 
 ## Gestes
@@ -19,34 +20,38 @@ Projet innovation-recherche — ESIR, Université de Rennes (2026-2027).
 | Main pilote ouverte dans la zone d'interaction pendant 0,3 s | Active le contrôle |
 | Déplacer la main dans la zone d'interaction | Place le curseur (pointage absolu) |
 | Baisser la main sous la zone pendant 0,5 s | Retour en veille (un glisser est relâché) |
-| Pincement pouce-index sur place | Clic gauche (bouton enfoncé au contact, relâché à l'ouverture des doigts) |
-| Deux pincements rapides sur place | Double-clic |
-| Pincement maintenu puis déplacement | Glisser-déposer (ex. déplacer une fenêtre par sa barre de titre) |
+| Pincement pouce-index **bref** | Clic gauche, dès le contact, au point du contact |
+| Pincement pouce-index **tenu 0,7 s** (`long_press_ms`) | Double-clic (un anneau se remplit dans la fenêtre de debug) |
+| Deux pincements pouce-index rapides sur place | Double-clic aussi (aimanté sur le 1er clic) |
+| Pincement pouce-**majeur** | Clic droit, dès le contact |
+| Pincement pouce + index + majeur, puis déplacement | Glisser-déposer (bouton enfoncé au contact, relâché à l'ouverture) |
 | Main hors du champ plus de 1 s | Retour en veille |
 
 Les seuils se règlent dans [`config/gestures.yaml`](config/gestures.yaml).
 
-**Mode de clic** (`pinch.click_mode`) :
+**Vocabulaire à trois pincements** (2026-12-22) : le geste est reconnu par les doigts qui
+touchent le pouce, pas par la durée ni par le déplacement.
 
-- **`press` (par défaut), comme une souris** : le bouton est enfoncé dès que le pincement
-  est confirmé (`min_press_frames` images, 2 par défaut), et relâché quand les doigts
-  s'ouvrent. Le curseur suit la main en permanence, **sauf bouton enfoncé sur place** : il
-  reste alors au point du clic, pour qu'aucun mini-glisser ne parte. Le clic est **épinglé**
-  au point du contact (Press et Release émis à ce point). Si la main s'éloigne de plus de
-  `drag_threshold` (0,15 taille de main), c'est un glisser : le curseur rejoint la main en
-  `drag_catchup_ms` (100 ms) au lieu de sauter. Le clic part environ 1 image après le
-  contact.
-- **Double-clic aimanté** : un 2e appui dans le délai de double-clic du système
+- **Le curseur suit toujours la main**, il n'est jamais gelé. Les clics sont complets
+  (appui + relâchement) et **épinglés** au point du contact : le curseur y fait un
+  aller-retour instantané. Le bouton n'est tenu que pendant un glisser à trois doigts.
+- **Décision** : `min_press_frames` images de contact (2) contre les glitchs du suivi. Si le
+  2e doigt est « entre deux » (ni loin, ni en contact), AirDesk attend au plus
+  `decide_frames` images (3) ; en cas de doute, c'est un **clic gauche, jamais un glisser**.
+- **Seuils du majeur PROVISOIRES et prudents** (`middle_enter` 0,10, `middle_far` 0,20,
+  `index_far` 0,20, `min_middle_closing_speed` 0,4) en attendant l'enregistrement v5 :
+  main de profil, le majeur paraît collé au pouce. Voir « Jeux de données » ci-dessous.
+- `long_press_ms` doit dépasser le délai de double-clic du système (500 ms), sinon le clic
+  du contact et le double-clic forment un triple-clic (avertissement au lancement).
+- **Double-clic aimanté** : un 2e clic dans le délai de double-clic du système
   (`double_click_ms: auto`) et à moins de `double_click_snap` (0,08 taille de main) du 1er
   est émis au pixel exact du 1er clic : Windows exige ±2 px, la main bouge de 1 à 21 px
   entre deux tapes.
-- **Relâchement relatif** (`release_rise`, activé à 0,15, validé en réel le 25/11) : sépare
-  deux tapes rapides dont la remontée entre les deux creux n'atteint pas `exit`. Il n'agit
-  que pendant un appui sur place, pas pendant un glisser ; `analyse_log.py` affiche son
-  rejeu sur chaque log (ruptures de glisser éventuelles).
-- **`release` (d'origine, pour comparer)** : le clic n'est émis qu'au relâchement ; un
-  pincement plus long que `click_max_ms` (0,4 s) devient un glisser. Délai ressenti :
-  environ 360 ms entre le contact et le clic.
+- **Relâchement relatif** (`release_rise`, 0,15) : sépare deux tapes rapides dont la
+  remontée entre les deux creux n'atteint pas `exit`. Seulement pendant un pincement
+  pouce-index tenu, jamais pendant un glisser.
+- Supprimés : `click_mode` (modes press / release), `drag_threshold`, `drag_catchup_ms`.
+  Encore présents dans un `local.yaml`, ils sont ignorés avec un avertissement.
 
 **Bien se placer** :
 
@@ -76,8 +81,8 @@ Les seuils se règlent dans [`config/gestures.yaml`](config/gestures.yaml).
   dans la fenêtre de debug : y garder la main. Hors zone, le curseur reste collé au bord.
 - **Main baissée = veille** : on n'active, et on ne commence un pincement, que main dans la
   zone. Une main posée sous la zone pendant 0,5 s remet AirDesk en veille.
-  Le curseur ne se désynchronise jamais de la main. Il reste figé pendant un pincement court,
-  pour que le clic tombe où l'on visait.
+  Le curseur ne se désynchronise jamais de la main et n'est jamais figé : c'est le clic qui
+  est épinglé au point du contact.
 - **Relatif** (`mode: relative`) : comme un pavé tactile, la main déplace le curseur.
 - **Plusieurs écrans** : en absolu, seul l'**écran principal** est couvert
   (`screen: primary`) ; les autres écrans ne sont pas accessibles. `screen: all` couvre le
@@ -92,10 +97,14 @@ Les seuils se règlent dans [`config/gestures.yaml`](config/gestures.yaml).
   `python scripts/analyse_log.py` mesurent le tremblement du curseur main immobile
   (objectif < 2 px).
 
-**Deux mains dans le champ** : seule la **main pilote** (`hand.preferred`, droite par
-défaut) active et pilote. L'autre main est une main d'appoint, sans effet : elle ne prend
-jamais le contrôle, même si la main pilote sort du champ. Pour piloter de la main gauche :
-`hand.preferred: left` (ou `any` pour l'ancien comportement : n'importe quelle main).
+**Deux mains** : la **main dominante** (`hand.preferred`, droite par défaut ; `airdesk
+--hand left` pour un gaucher, la ligne de commande prime) pilote dès qu'elle est visible.
+L'autre main ne pilote que si la dominante est **absente**, et seulement après avoir fait
+elle-même le geste d'activation (main ouverte dans la zone). Si la dominante revient et fait
+le geste d'activation, elle reprend la main (un glisser de l'autre main est relâché) ; posée
+au repos dans le champ, elle ne coupe pas l'autre main. Tant que l'autre main pilote,
+AirDesk cherche 2 mains à chaque image (≈ 10 ms de plus) pour voir revenir la dominante.
+Les gestes sont les mêmes avec les deux mains.
 
 **Fluidité** : chercher 2 mains coûte cher (≈ 19 ms par image au lieu de 9) ; AirDesk ne le
 fait que lorsqu'une autre main que la main pilote est visible en veille (pendant
@@ -139,6 +148,7 @@ habituelle, le poignet doit rester visible.
 
 ```bash
 airdesk --dry-run     # conseillé au début : la vraie souris n'est pas touchée
+airdesk --hand left   # main gauche dominante
 airdesk               # pilote la vraie souris
 airdesk --camera 1    # autre webcam
 airdesk --width 640 --height 480   # résolution demandée (défaut : 1280x720)
@@ -189,14 +199,21 @@ python scripts/analyse_log.py      # analyse le log le plus récent
   2 mains demandées à MediaPipe), **`contact_ms`** (instant du contact des doigts, sur
   l'image du premier Press / Click), **`pin_kind`** et **`pin_offset_px`** (clic épinglé :
   type et écart en pixels entre la main et le point épinglé) et **`anchor_distance`** (mode
-  press : distance de la main au point de contact). **Aucune image** (RGPD) ;
+  press : distance de la main au point de contact). Depuis le 2026-12-22 : `pinch_middle`,
+  `pinch_middle_3d`, `closing_speed_middle`, **`gesture`** (geste émis à l'image : clic,
+  double-clic, clic droit, glisser), **`decision_ms`** (contact → geste), **`ambiguous`**
+  (la décision a attendu), `pilot_side` et `takeover` (main qui pilote, reprise par la
+  dominante). **Aucune image** (RGPD) ;
 - `AAAA-MM-JJ_HH-MM-SS.json` : les réglages en vigueur (config complète fusionnée, version,
   commit git et modifications non commitées, système, caméra réellement ouverte).
 
-`analyse_log.py` affiche les images/s, le temps de traitement (moyenne et 95e percentile,
+`analyse_log.py` affiche le nombre de chaque geste, la latence contact → geste par geste,
+les cas ambigus et ce qu'ils sont devenus, la durée des pincements pouce-index sur place
+(pour régler `long_press_ms`, avec le nombre de doubles-clics que donnerait chaque seuil),
+puis les images/s, le temps de traitement (moyenne et 95e percentile,
 puis séparément en mode 1 main et 2 mains, pour localiser les pics), le nombre de clics et
 de glisser, la **latence contact → Press/Click** (moyenne et P95 ; estimée depuis
-`pinch_ratio` pour les anciens logs), en mode press le déplacement de la main pendant les
+`pinch_ratio` pour les anciens logs), pour les anciens logs du mode press le déplacement de la main pendant les
 clics (pour régler `drag_threshold`), le saut du curseur au début de chaque glisser, la
 répartition des écarts des clics épinglés, le rejeu de `release_rise` (ruptures de glisser
 et appuis de clic coupés pour 0,12 / 0,15 / 0,18), pour
@@ -205,6 +222,23 @@ pincement avec un histogramme texte
 et la position de `click_max_ms`. Les durées sont calculées à partir de `pinch_ratio` et des
 seuils `enter`/`exit` lus dans le `.json` du log, et non à partir des états de la machine,
 qui dépendent justement de `click_max_ms`.
+
+## Protocole v5 : les trois pincements (main droite et main gauche)
+
+```bash
+python scripts/record_gestures.py --participant P01 --protocol 5     # ~4 min, guidé
+python scripts/analyse_vocabulaire.py data/datasets/AAAA-MM-JJ_HH-MM-SS.csv
+```
+
+9 séquences de 10 s par main (droite, pause pour changer de main, puis gauche) : pouce-index
+répétés au centre et en visant la gauche, pouce-majeur idem, trois doigts répétés idem, trois
+doigts maintenus en déplaçant la main, poing, main au repos à gauche. `analyse_vocabulaire.py`
+affiche les distances et la vitesse de fermeture du majeur **au contact** avec les seuils
+proposés (marge P5 / P95 et Youden, en 2D et en 3D), la part des trois doigts et des poings
+acceptés par chaque garde anti-poing (`three_finger_guard` : `free` ou `pinching`), et la
+**matrice de confusion** des trois gestes par main et par position, par rejeu de la vraie
+machine à états, pour la configuration actuelle et 8 variantes. Il accepte aussi les sessions
+v4 (pouce-index seul, main droite).
 
 ## Jeux de données étiquetés (poing contre pincement)
 

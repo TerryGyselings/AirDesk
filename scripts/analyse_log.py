@@ -27,6 +27,7 @@ from airdesk.log_analysis import (
     JITTER_WINDOWS_MS,
     OUTCOME_NONE,
     SLOW_FRAME_MS,
+    ambiguous_outcomes,
     block_reason,
     click_mode,
     closing_settings,
@@ -34,7 +35,11 @@ from airdesk.log_analysis import (
     contact_speeds,
     estimated_latencies,
     frame_interval_ms,
+    gesture_counts,
+    index_pinch_durations,
     latencies,
+    latency_by_gesture,
+    long_press_tradeoff,
     mean_and_p95,
     percentile,
     pin_offsets,
@@ -114,7 +119,7 @@ def main() -> None:
         pinch = load_config().pinch
         enter, exit_, click_max_ms = pinch.enter, pinch.exit, pinch.click_max_ms
         grace_ms = pinch.release_grace_ms
-        mode = pinch.click_mode
+        mode = "gestes"
         closing = closing_settings(asdict(pinch))
     print(f"Seuils : enter={enter}, exit={exit_}, click_max_ms={click_max_ms}, "
           f"release_grace_ms={grace_ms:g} | mode de clic : {mode} | règle {closing.rule}\n")
@@ -157,7 +162,7 @@ def main() -> None:
         # Ce que donnerait le seuil : en dessous de click_max_ms, la machine émet un clic.
         # (En mode press, click_max_ms ne sert pas : c'est le déplacement qui décide.)
         expected = "clic" if p.duration_ms <= click_max_ms else "glisser"
-        if mode == "press":
+        if mode != "release":
             expected = "-"
         print(
             f"{p.start_ms:>10} | {p.duration_ms:>4} ms | {p.outcome:<14} | {p.ended_by:<11} | "
@@ -178,6 +183,8 @@ def main() -> None:
                 print(f"{'':>10}   -> raison inconnue (colonne entry_block absente de ce log)")
 
     print()
+    print_gestures(rows)
+    print_long_press(rows)
     print_latency(rows, mode, pinches)
     if mode == "press":
         print_press_episodes(rows)
@@ -386,6 +393,54 @@ def print_latency(rows, mode: str, pinches) -> None:
     mean, p95 = mean_and_p95(values)
     print(f"Latence contact -> Press/Click (mode {mode}, {how}) : {len(values)} pincement(s), "
           f"moyenne {mean:.0f} ms, P95 {p95:.0f} ms")
+
+
+LONG_PRESS_CANDIDATES = (500, 600, 700, 800, 1000, 1200)
+
+
+def print_gestures(rows) -> None:
+    """Vocabulaire à trois pincements : nombre de gestes, latence, cas ambigus, mains."""
+    counts = gesture_counts(rows)
+    if sum(counts.values()) == 0:
+        print("Gestes : colonne gesture vide ou absente (log d'avant le 2026-12-22).")
+        print()
+        return
+    print("Gestes reconnus : " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+    for lat in latency_by_gesture(rows):
+        print(f"  contact -> {lat.gesture:<10} : {lat.count:>3} fois, moyenne "
+              f"{lat.mean_ms:5.0f} ms, P95 {lat.p95_ms:5.0f} ms, max {lat.max_ms:5.0f} ms")
+    outcomes = ambiguous_outcomes(rows)
+    total = sum(outcomes.values())
+    if total:
+        detail = ", ".join(f"{k} {v}" for k, v in outcomes.items())
+        print(f"  cas ambigus (décision retardée) : {total} -> {detail}")
+    else:
+        print("  aucun cas ambigu")
+    sides: dict[str, int] = {}
+    takeovers = 0
+    for row in rows:
+        if row.pilot_side:
+            sides[row.pilot_side] = sides.get(row.pilot_side, 0) + 1
+        if row.takeover:
+            takeovers += 1
+    if sides:
+        print("  images par main pilote : " + ", ".join(f"{k} {v}" for k, v in sides.items())
+              + f" ; reprises par la main dominante : {takeovers}")
+    print()
+
+
+def print_long_press(rows) -> None:
+    """Durée des pincements pouce-index sur place : de quoi régler long_press_ms."""
+    durations = index_pinch_durations(rows)
+    if not durations:
+        return
+    print(f"Durée des pincements pouce-index sur place (clics) : {len(durations)}, "
+          f"médiane {percentile(durations, 50):.0f} ms, P90 {percentile(durations, 90):.0f}, "
+          f"P95 {percentile(durations, 95):.0f}")
+    for threshold, count in long_press_tradeoff(durations, LONG_PRESS_CANDIDATES):
+        print(f"  long_press_ms {threshold:>5} : {count:>3} pincement(s) au moins aussi longs "
+              f"({100 * count / len(durations):4.1f} %) -> double-clic")
+    print()
 
 
 def print_press_episodes(rows) -> None:

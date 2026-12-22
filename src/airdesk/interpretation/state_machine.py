@@ -1,18 +1,24 @@
-"""Machine à états d'engagement.
+"""Machine à états d'engagement et des trois pincements.
 
 Elle répond au problème du « Midas touch » (Jacob, 1991) : la main bouge tout le temps,
 donc rien ne doit se déclencher tant que l'utilisateur ne l'a pas clairement demandé.
 
     VEILLE ──(main ouverte maintenue hold_ms, dans la zone)──▶ ACTIF
-    ACTIF ──(pincement, dans la zone)──▶ PINCEMENT
-    PINCEMENT ──(relâché avant click_max_ms)──▶ ACTIF      + Click
-    PINCEMENT ──(maintenu après click_max_ms)──▶ GLISSER    + Press
-    GLISSER ──(relâché)──▶ ACTIF                            + Release
-    n'importe quel état ──(main perdue > lost_timeout_ms)──▶ VEILLE
-    n'importe quel état ──(main sous la zone > rest_ms)──▶ VEILLE  (+ Release si glisser)
+    ACTIF ──(contact pouce-index ou pouce-majeur accepté, dans la zone)──▶ DÉCISION
+    DÉCISION ──(index seul)──▶ PINCEMENT      + clic gauche au point du contact
+    DÉCISION ──(majeur seul)──▶ PINCEMENT     + clic droit au point du contact
+    DÉCISION ──(index + majeur)──▶ GLISSER    + bouton enfoncé au point du contact
+    PINCEMENT (index) ──(tenu long_press_ms)──▶ PINCEMENT  + double-clic (une fois)
+    PINCEMENT ──(doigts ouverts)──▶ ACTIF
+    GLISSER ──(pouce-index ouvert)──▶ ACTIF   + bouton relâché
+    n'importe quel état ──(main perdue > lost_timeout_ms)──▶ VEILLE (+ relâché si glisser)
+    n'importe quel état ──(main sous la zone > rest_ms)──▶ VEILLE   (+ relâché si glisser)
 
-« Main baissée = veille » : poser la main, c'est arrêter de piloter. Ces règles de zone sont
-activées par gestures.yaml (activate_in_zone, only_in_zone, rest_ms).
+Vocabulaire (2026-12-22) : le geste est reconnu par les doigts qui touchent le pouce, plus
+par la durée ni le déplacement. Le curseur n'est JAMAIS gelé : il suit la main à chaque
+image. Les clics sont complets (appui + relâchement) et « épinglés » au point du contact :
+l'actionneur y place le curseur, clique, puis le curseur revient sur la main dans la même
+image (MoveTo forcé). Le bouton n'est tenu que pendant un glisser à trois doigts.
 
 Cette classe ne connaît ni la caméra, ni la souris : elle reçoit des mesures et renvoie
 des événements. C'est ce qui permet de la tester sans webcam (voir tests/).
@@ -26,9 +32,20 @@ from enum import Enum
 from airdesk.config import EngagementConfig, FingersConfig, PinchConfig, PointerConfig
 from airdesk.interpretation.features import HandFeatures
 from airdesk.interpretation.pinch_rules import (
+    AMBIGUOUS,
+    BLOCK_CLOSING,
+    FREE_FINGERS,
+    GESTURE_INDEX,
+    GESTURE_MIDDLE,
+    GESTURE_THREE,
+    PINCHING_FINGERS,
     ClosingSpeed,
+    ContactThresholds,
     PinchHysteresis,
     RuleThresholds,
+    classify_contact,
+    decide_gesture,
+    middle_measure,
     pinch_measure,
 )
 from airdesk.interpretation.pointing import below_zone, in_zone, zone_to_screen
@@ -37,8 +54,16 @@ from airdesk.interpretation.pointing import below_zone, in_zone, zone_to_screen
 class State(Enum):
     IDLE = "veille"
     ACTIVE = "actif"
-    PINCHING = "pincement"
+    DECIDING = "decision"  # contact vu, geste pas encore décidé
+    HOLDING = "pincement"  # clic émis, doigts encore fermés
     DRAGGING = "glisser"
+
+
+# Libellés des gestes reconnus (fenêtre de debug, colonne gesture du log).
+LABEL_CLICK = "clic"
+LABEL_DOUBLE = "double-clic"
+LABEL_RIGHT = "clic droit"
+LABEL_DRAG = "glisser"
 
 
 @dataclass(frozen=True)
@@ -59,56 +84,56 @@ class MoveTo:
 
 @dataclass(frozen=True)
 class Click:
-    pass
+    """Clic complet à la position actuelle du curseur (pointage relatif)."""
+
+    button: str = "left"  # "left" ou "right"
+    count: int = 1  # 2 = double-clic
+
+
+@dataclass(frozen=True)
+class ClickAt:
+    """Clic complet en un point « épinglé » (fractions de l'écran) : le point du contact, ou
+    celui du 1er clic d'un double-clic. L'actionneur y place le curseur puis clique."""
+
+    u: float
+    v: float
+    button: str = "left"
+    count: int = 1
 
 
 @dataclass(frozen=True)
 class Press:
-    pass
+    button: str = "left"
 
 
 @dataclass(frozen=True)
 class Release:
-    pass
+    button: str = "left"
 
 
 @dataclass(frozen=True)
 class PressAt:
-    """Bouton enfoncé en un point « épinglé » (fractions de l'écran) : le point du contact,
-    ou celui du 1er clic d'un double-clic. L'actionneur y place le curseur avant d'appuyer."""
+    """Bouton enfoncé au point du contact (début d'un glisser, pointage absolu)."""
 
     u: float
     v: float
 
 
-@dataclass(frozen=True)
-class ReleaseAt:
-    """Bouton relâché au point épinglé : le système voit un clic sur place."""
-
-    u: float
-    v: float
-
-
-Event = Move | MoveTo | Click | Press | Release | PressAt | ReleaseAt
+Event = Move | MoveTo | Click | ClickAt | Press | Release | PressAt
 
 
 class GestureStateMachine:
-    """Machine à états d'engagement et de pincement.
+    """Machine à états d'engagement et des trois pincements.
 
-    L'entrée / sortie du pincement est déléguée à PinchHysteresis (pinch_rules.py), réglée
-    par config/gestures.yaml : règle (A = pinch_ratio seul, D = + un autre doigt ouvert...),
-    mesure (pinch_ratio ou pinch_seg), enter / exit, délai de relâchement, sortie sur repli.
-    Avec rule A, measure ratio et release_grace_ms 0, on retrouve le comportement d'origine.
-    Choix de la configuration : voir scripts/analyse_gestures.py et docs/journal.md.
+    Deux détecteurs de pincement (PinchHysteresis, pinch_rules.py) : un sur la mesure
+    pouce-index (`pinch.measure`), un sur la mesure pouce-majeur (`pinch.middle_measure`).
+    Chacun applique la règle anti-poing (`pinch.rule`) avec les doigts libres du geste
+    supposé, la vitesse de fermeture (règle F), max_contact_speed, et gère sa sortie
+    (hystérésis, délai, relâchement rapide, relâchement relatif).
 
     Pointage : `pointer.mode` "absolute" émet MoveTo (zone de l'image -> écran entier),
-    "relative" émet Move (déplacements). Sans `pointer`, pointage relatif (comportement
-    d'origine). Mode release : le curseur reste figé pendant tout le pincement. Mode press :
-    il suit la main en permanence, sauf bouton enfoncé sur place (voir _update_press_mode).
-
-    Clics épinglés (mode press, pointage absolu) : PressAt / ReleaseAt portent le point du
-    clic (contact, ou 1er clic d'un double-clic). En pointage relatif, la machine ne connaît
-    pas la position du curseur : Press / Release simples, sans double-clic aimanté.
+    "relative" émet Move. En relatif, la machine ne connaît pas la position du curseur :
+    Click / Press simples, sans épinglage ni double-clic aimanté.
     """
 
     def __init__(
@@ -122,11 +147,14 @@ class GestureStateMachine:
             fingers = FingersConfig()
         if pointer is None:
             pointer = PointerConfig(mode="relative")
+        if pinch.three_finger_guard not in ("free", "pinching"):
+            raise ValueError(f"three_finger_guard inconnu : '{pinch.three_finger_guard}'. "
+                             "Choix : free, pinching.")
         self.engagement = engagement
         self.pinch = pinch
         self.pointer = pointer
         self.state = State.IDLE
-        thresholds = RuleThresholds(
+        index_thresholds = RuleThresholds(
             enter=pinch.enter,
             min_index_extension=pinch.min_index_extension,
             folded_below=fingers.folded_below,
@@ -138,54 +166,96 @@ class GestureStateMachine:
             min_closing_speed_3d=pinch.min_closing_speed_3d,
             max_contact_speed=pinch.max_contact_speed,
             closing_grace_ms=pinch.closing_grace_ms,
+            pinching_min_extension=pinch.pinching_min_extension,
         )
-        self._pinch_detector = PinchHysteresis(
-            pinch.rule, thresholds, pinch.exit, pinch.release_grace_ms, pinch.exit_on_fold,
-            pinch.release_cancel_margin, pinch.release_fast_margin, pinch.release_rise,
+        # Le détecteur du majeur a ses propres seuils d'entrée / sortie, sans exemption de
+        # 2e tape (pas de double-clic droit).
+        middle_thresholds = RuleThresholds(
+            enter=pinch.middle_enter,
+            min_index_extension=pinch.min_index_extension,
+            folded_below=fingers.folded_below,
+            min_index_extension_3d=pinch.min_index_extension_3d,
+            folded_below_3d=fingers.folded_below_3d,
+            require_palm_facing=pinch.require_palm_facing,
+            min_palm_width=pinch.min_palm_width,
+            min_closing_speed=pinch.min_closing_speed,
+            min_closing_speed_3d=pinch.min_closing_speed_3d,
+            max_contact_speed=pinch.max_contact_speed,
+            closing_grace_ms=0.0,
+            pinching_min_extension=pinch.pinching_min_extension,
         )
-        # Vitesse de fermeture des doigts (règles F / F3D, et colonnes du log).
+        self._index_pinch = PinchHysteresis(
+            pinch.rule, index_thresholds, pinch.exit, pinch.release_grace_ms,
+            pinch.exit_on_fold, pinch.release_cancel_margin, pinch.release_fast_margin,
+            pinch.release_rise,
+        )
+        self._middle_pinch = PinchHysteresis(
+            pinch.rule, middle_thresholds, pinch.middle_exit, pinch.release_grace_ms,
+            pinch.exit_on_fold, pinch.release_cancel_margin, pinch.release_fast_margin,
+            0.0,
+        )
+        self._contact_thresholds = ContactThresholds(
+            enter=pinch.enter, middle_enter=pinch.middle_enter,
+            middle_far=pinch.middle_far, index_far=pinch.index_far,
+        )
+        # Vitesses de fermeture (règle F, condition du majeur, colonnes du log).
+        # Celles de l'index sont calculées sur pinch_ratio / pinch_ratio_3d (comme avant),
+        # celle du majeur sur la mesure du majeur choisie.
         self._closing = ClosingSpeed()
         self._closing_3d = ClosingSpeed()
+        self._closing_middle = ClosingSpeed()
         self.closing_speed: float | None = None
         self.closing_speed_3d: float | None = None
+        self.closing_speed_middle: float | None = None
         # Pourquoi un pincement ne peut pas commencer à cette image (colonne entry_block du
         # log) : "veille", "hors_zone", "pincement_en_cours", ou la raison de la règle
-        # ("ratio", "paume", "autres_doigts"...) ; "" si l'entrée est possible.
+        # ("ratio", "autres_doigts", "fermeture"...) ; "" si l'entrée est possible.
         self.entry_block = ""
         self._arm_start_ms: float | None = None
-        self._pinch_start_ms: float = 0.0
         self._last_seen_ms: float | None = None
         self._prev_pointer: tuple[float, float] | None = None
         self._last_target: tuple[float, float] | None = None  # dernier MoveTo émis
         self._below_since_ms: float | None = None  # depuis quand la main est sous la zone
-        # Mode de clic « press » (comme une souris) : bouton enfoncé dès le contact confirmé.
-        self._pressed = False  # bouton de la souris enfoncé (Press émis, pas encore Release)
-        self._pinch_frames = 0  # images consécutives de pincement depuis le contact
-        self._press_ms = 0.0  # instant du Press de l'appui en cours
-        self._anchor: tuple[float, float] | None = None  # point de pointage au contact
-        # Rattrapage : le curseur figé rejoint la main progressivement (voir _catch_up).
-        self._catchup_from: tuple[float, float] | None = None  # position du curseur figé
-        self._catchup_start_ms: float | None = None
-        # Clics épinglés (pointage absolu) : point de l'écran où l'appui en cours a été émis.
+        # Contact en cours : instant, point de pointage, images depuis le contact, vitesse de
+        # fermeture du majeur quand son contact a été accepté (condition du majeur).
+        self._contact_ms = 0.0
+        self._contact_frames = 0
+        self._anchor: tuple[float, float] | None = None
+        self._middle_contact_closing: float | None = None
+        self._waited = False  # la décision a dû attendre (cas ambigu)
+        self._double_done = False  # double-clic par appui long déjà émis pour ce pincement
+        self._held_finger = ""  # doigt dont on attend l'ouverture : "index", "middle", ""
+        # Clics épinglés (pointage absolu) : point de l'écran du clic ou de l'appui en cours.
         self._pin: tuple[float, float] | None = None
-        # Dernier clic sur place, pour aimanter le 2e clic d'un double-clic (voir _pin_point) :
-        # instant du Press, point épinglé, point de pointage au contact.
+        # Dernier clic gauche, pour aimanter le clic suivant (double-clic par deux tapes) :
+        # instant du clic, point épinglé, point de pointage au contact.
         self._last_click_ms: float | None = None
         self._last_click_pin: tuple[float, float] | None = None
         self._last_click_anchor: tuple[float, float] | None = None
-        # Point de pointage du dernier clic sur place (les deux pointages), pour l'exemption
-        # de fermeture de la 2e tape (voir _is_second_tap_candidate). None après un glisser.
+        # Point de pointage du dernier clic gauche, pour l'exemption de fermeture de la 2e tape
+        # (voir _is_second_tap_candidate). None après un glisser, un clic droit, un double-clic.
         self._grace_anchor: tuple[float, float] | None = None
-        # Pour le log (colonne second_tap) : ce contact peut-il être la 2e tape d'un
-        # double-clic ? (près du clic précédent, poignet lent)
         self.second_tap_candidate = False
-        self._snapped = False  # l'appui en cours est aimanté sur le clic précédent
-        # Pour le log : instant du contact du pincement dont le premier Press / Click vient
-        # d'être émis (None sinon), distance au point d'ancrage pendant un appui, et type de
-        # l'événement épinglé de l'image ("press", "press_snap", "release", "release_snap").
+        self._snapped = False  # le clic en cours est aimanté sur le clic précédent
+        # Lus par l'interface et le log :
+        # - gesture : geste reconnu pour le pincement en cours ("" sinon) ;
+        # - gesture_event : geste émis À CETTE IMAGE ("" sinon) ;
+        # - hold_progress : remplissage de l'anneau d'appui long (0 à 1) ;
+        # - decision_ms : délai contact -> geste, sur l'image de la décision ;
+        # - ambiguous : la décision a attendu (cas ambigu), sur l'image de la décision ;
+        # - contact_point : point de pointage du contact en cours (anneau), ou None ;
+        # - event_contact_ms : instant du contact, sur l'image où le geste est émis ;
+        # - pin_kind : "click", "click_snap", "double", "right", "press" ou "".
+        self.gesture = ""
+        self.gesture_event = ""
+        self.hold_progress = 0.0
+        self.decision_ms: float | None = None
+        self.ambiguous = False
+        self.contact_point: tuple[float, float] | None = None
         self.event_contact_ms: float | None = None
-        self.anchor_distance: float | None = None
         self.pin_kind = ""
+
+    # --- Image par image ----------------------------------------------------------------------
 
     def update(
         self,
@@ -199,36 +269,30 @@ class GestureStateMachine:
         `wrist_speed` : vitesse du poignet (tailles de main / s), pour la condition facultative
         `max_contact_speed` (None = inconnue, pas de refus)."""
         events: list[Event] = []
+        self.gesture_event = ""
+        self.decision_ms = None
+        self.ambiguous = False
         self.event_contact_ms = None
-        self.anchor_distance = None
         self.pin_kind = ""
 
         # --- Pas de main visible ---
         if features is None or pointer is None:
             self._arm_start_ms = None
             self._prev_pointer = None
-            self._closing.reset()
-            self._closing_3d.reset()
-            self.closing_speed = None
-            self.closing_speed_3d = None
+            self._reset_closing()
             self.entry_block = ""
             lost_for = 0.0
             if self._last_seen_ms is not None:
                 lost_for = t_ms - self._last_seen_ms
             if self.state != State.IDLE and lost_for > self.engagement.lost_timeout_ms:
-                if self.state == State.DRAGGING or self._pressed:
-                    events.append(Release())
-                self.state = State.IDLE
-                self._pinch_detector.reset()
-                self._below_since_ms = None
-                self._pressed = False
-                self._last_click_ms = None  # une série de clics ne survit pas à la veille
-                self._grace_anchor = None
+                self._go_idle(events)
             return events
 
         self._last_seen_ms = t_ms
         self.closing_speed = self._closing.update(t_ms, features.pinch_ratio)
         self.closing_speed_3d = self._closing_3d.update(t_ms, features.pinch_ratio_3d)
+        middle_value = middle_measure(features, self.pinch.middle_measure)
+        self.closing_speed_middle = self._closing_middle.update(t_ms, middle_value)
 
         zone = self.pointer.zone
         inside = in_zone(pointer[0], pointer[1], zone)
@@ -243,11 +307,7 @@ class GestureStateMachine:
                 if self._arm_start_ms is None:
                     self._arm_start_ms = t_ms
                 elif t_ms - self._arm_start_ms >= self.engagement.hold_ms:
-                    self.state = State.ACTIVE
-                    self._arm_start_ms = None
-                    self._below_since_ms = None
-                    self._prev_pointer = pointer  # pas de saut du curseur à l'activation
-                    self._pinch_detector.reset()
+                    self._activate(pointer)
             else:
                 self._arm_start_ms = None
             return events
@@ -257,183 +317,317 @@ class GestureStateMachine:
             if self._below_since_ms is None:
                 self._below_since_ms = t_ms
             elif t_ms - self._below_since_ms >= self.engagement.rest_ms:
-                if self.state == State.DRAGGING or self._pressed:
-                    events.append(Release())  # on ne laisse pas le bouton enfoncé
-                # Un pincement court en cours (mode release) est simplement annulé : pas de clic.
-                self._pressed = False
-                self._last_click_ms = None
-                self._grace_anchor = None
-                self.state = State.IDLE
-                self._below_since_ms = None
-                self._arm_start_ms = None
-                self._pinch_detector.reset()
+                self._go_idle(events)
                 self.entry_block = "veille"
                 return events
         else:
             self._below_since_ms = None
 
-        # --- Déplacement du curseur ---
-        # Figé pendant un pincement court, pour que le clic tombe à l'endroit visé : tout le
-        # pincement en mode release, seulement bouton enfoncé en mode press (le curseur reste
-        # alors au point épinglé : aucun déplacement bouton enfoncé, donc pas de mini-glisser).
-        frozen = self.state == State.PINCHING and (
-            self.pinch.click_mode != "press" or self._pressed)
-        if not frozen:
-            if self.pointer.mode == "absolute":
-                target = zone_to_screen(pointer[0], pointer[1], self.pointer.zone)
-                target = self._catch_up(t_ms, target)
-                if target != self._last_target:
-                    events.append(MoveTo(target[0], target[1]))
-                    self._last_target = target
-            elif self._prev_pointer is not None:
-                dx = pointer[0] - self._prev_pointer[0]
-                dy = pointer[1] - self._prev_pointer[1]
-                if dx != 0 or dy != 0:
-                    events.append(Move(dx, dy))
-        self._prev_pointer = pointer
-
-        # --- Pincement : entrée / sortie confiées à PinchHysteresis ---
-        # Hors zone, un pincement ne peut pas COMMENCER (main baissée, au repos) ; un pincement
-        # déjà commencé dans la zone continue, pour ne pas lâcher un glisser vers un bord.
-        pinch_event = None
-        may_start = inside or not self.pinch.only_in_zone
-        already_pinched = self._pinch_detector.pinched
-        self.second_tap_candidate = False
-        if not already_pinched:
-            self.second_tap_candidate = self._is_second_tap_candidate(pointer, features,
-                                                                      wrist_speed)
-        if already_pinched or may_start:
-            pinch_event = self._pinch_detector.update(
-                t_ms,
-                pinch_measure(features, self.pinch.measure),
-                features.finger_extensions,
-                features.finger_extensions_3d,
-                features.palm_width,
-                self.closing_speed,
-                self.closing_speed_3d,
-                wrist_speed,
-                # Relâchement relatif (release_rise) : seulement pendant un appui sur place,
-                # jamais pendant un glisser (il y couperait le glisser, voir docs/journal.md).
-                self.pinch.click_mode == "press" and self.state == State.PINCHING,
-                self.second_tap_candidate,
-            )
-        if already_pinched:
-            self.entry_block = "pincement_en_cours"
-        elif not may_start:
-            self.entry_block = "hors_zone"
-        else:
-            self.entry_block = self._pinch_detector.last_block or ""
-
-        if self.pinch.click_mode == "press":
-            self._update_press_mode(t_ms, pinch_event, features, pointer, events)
-            return events
-
+        # --- 1) Le geste ---
+        index_value = pinch_measure(features, self.pinch.measure)
         if self.state == State.ACTIVE:
-            if pinch_event == "start":
-                self.state = State.PINCHING
-                self._pinch_start_ms = t_ms
-
-        elif self.state == State.PINCHING:
-            if pinch_event == "end":
-                events.append(Click())
-                self.event_contact_ms = self._pinch_start_ms
-                self.state = State.ACTIVE
-            elif self._pinch_detector.releasing:
-                # Relâchement en cours de confirmation (release_grace_ms) : pas de Press. La
-                # durée du pincement s'arrête au DÉBUT du relâchement ; s'il est confirmé, c'est
-                # un clic, même si la confirmation fait dépasser click_max_ms.
-                pass
-            elif t_ms - self._pinch_start_ms > self.pinch.click_max_ms:
-                events.append(Press())
-                self.event_contact_ms = self._pinch_start_ms
-                self.state = State.DRAGGING
-
+            self._update_active(t_ms, features, pointer, wrist_speed, inside, index_value,
+                                middle_value, events)
+        elif self.state == State.DECIDING:
+            self._update_deciding(t_ms, features, pointer, wrist_speed, index_value,
+                                  middle_value, events)
+        elif self.state == State.HOLDING:
+            self._update_holding(t_ms, features, wrist_speed, index_value, middle_value,
+                                 events)
         elif self.state == State.DRAGGING:
-            if pinch_event == "end":
-                events.append(Release())
-                self.state = State.ACTIVE
+            self._update_dragging(t_ms, features, wrist_speed, index_value, events)
 
+        # --- 2) Le curseur suit la main, toujours (aucun gel) ---
+        self._move_cursor(pointer, events)
         return events
 
-    def _update_press_mode(self, t_ms, pinch_event, features, pointer, events) -> None:
-        """Mode « press », comme une souris : c'est le système qui distingue clic et glisser.
-
-        - Contact (la détection dit « start ») : PINCHING ; le curseur suit encore la main.
-        - Après `min_press_frames` images de pincement d'affilée : Press, épinglé au point du
-          contact (PressAt en pointage absolu, voir _pin_point). Un pincement plus bref
-          (glitch du suivi) ne produit rien.
-        - Bouton enfoncé, le curseur reste au point épinglé tant que la main ne s'est pas
-          éloignée du point de contact de plus de `drag_threshold` tailles de main ; au-delà :
-          DRAGGING, le curseur suit (après un rattrapage progressif, voir _catch_up).
-        - Relâchement confirmé : ReleaseAt au point épinglé (clic sur place), ou Release
-          simple à la fin d'un glisser. Après un clic, le curseur rejoint la main tout de suite
-          (rattrapage) : plus de verrou.
-        """
-        if self.state == State.ACTIVE:
-            if pinch_event == "start":
-                self.state = State.PINCHING
-                self._pinch_start_ms = t_ms
-                self._pinch_frames = 1
-                self._anchor = pointer
-                self._pressed = False
-                self._press_if_confirmed(t_ms, features, events)
-            return
-
-        if self.state == State.PINCHING:
-            if pinch_event == "end":
-                if self._pressed:
-                    self._release_in_place(t_ms, events)
-                # Sinon : pincement trop bref pour être confirmé, rien n'a été envoyé.
-                self._pressed = False
-                self.state = State.ACTIVE
-                return
-            if not self._pressed:
-                # Image de pincement de plus, sauf si un relâchement est déjà en cours de
-                # confirmation : le pincement n'est alors plus « présent ».
-                if not self._pinch_detector.releasing:
-                    self._pinch_frames += 1
-                    self._press_if_confirmed(t_ms, features, events)
-                return
-            self.anchor_distance = self._distance_from_anchor(pointer, features)
-            if self.anchor_distance > self.pinch.drag_threshold:
-                self.state = State.DRAGGING  # la main part : c'est un glisser
-                self._last_click_ms = None  # un glisser interrompt la série de clics
-                self._grace_anchor = None  # ni aimant, ni exemption après un glisser
-                self._start_catch_up(t_ms)
-            return
-
+    def take_over(self, t_ms: float) -> list[Event]:
+        """Une autre main prend le contrôle (main dominante qui revient, voir
+        hand_selection.py) : on relâche un glisser en cours, on oublie le contact et la série
+        de clics, et on reste ACTIF (la nouvelle main a fait le geste d'activation)."""
+        events: list[Event] = []
         if self.state == State.DRAGGING:
-            self.anchor_distance = self._distance_from_anchor(pointer, features)
-            if pinch_event == "end":
-                events.append(Release())  # fin du glisser, à la position réelle
-                self._pressed = False
-                self.state = State.ACTIVE
+            events.append(Release())
+        self.state = State.ACTIVE
+        self._reset_pinch()
+        self._reset_closing()
+        self._prev_pointer = None  # pas de saut relatif entre les deux mains
+        self._below_since_ms = None
+        self._arm_start_ms = None
+        return events
 
-    def _press_if_confirmed(self, t_ms: float, features, events: list[Event]) -> None:
-        if self._pinch_frames < self.pinch.min_press_frames:
+    # --- États --------------------------------------------------------------------------------
+
+    def _update_active(self, t_ms, features, pointer, wrist_speed, inside, index_value,
+                       middle_value, events) -> None:
+        """ACTIF : un contact accepté (par l'un des deux détecteurs) ouvre la décision."""
+        self.hold_progress = 0.0
+        # Hors zone, un pincement ne peut pas COMMENCER (main baissée, au repos).
+        may_start = inside or not self.pinch.only_in_zone
+        self.second_tap_candidate = self._is_second_tap_candidate(pointer, features,
+                                                                  wrist_speed)
+        if not may_start:
+            self.entry_block = "hors_zone"
             return
-        self._pressed = True
-        self._press_ms = t_ms
-        self.event_contact_ms = self._pinch_start_ms
+        hypothesis = classify_contact(index_value, middle_value, self._contact_thresholds)
+        index_event = self._update_index(t_ms, features, wrist_speed, index_value, hypothesis)
+        middle_event = self._update_middle(t_ms, features, wrist_speed, middle_value,
+                                           hypothesis)
+        self.entry_block = self._index_pinch.last_block or ""
+        if hypothesis == GESTURE_MIDDLE:
+            self.entry_block = self._middle_pinch.last_block or ""
+        if index_event != "start" and middle_event != "start":
+            return
+        # Contact accepté : on mémorise l'instant et le point, puis on décide (peut-être dès
+        # cette image si min_press_frames vaut 1).
+        self.state = State.DECIDING
+        self._contact_ms = t_ms
+        self._contact_frames = 1
+        self._anchor = pointer
+        self.contact_point = pointer
+        self._waited = False
+        self._double_done = False
+        self._try_decide(t_ms, features, index_value, middle_value, events)
+
+    def _update_deciding(self, t_ms, features, pointer, wrist_speed, index_value,
+                         middle_value, events) -> None:
+        """DÉCISION : on continue de suivre les deux doigts jusqu'à ce que le geste soit sûr."""
+        self.entry_block = "pincement_en_cours"
+        hypothesis = classify_contact(index_value, middle_value, self._contact_thresholds)
+        self._update_index(t_ms, features, wrist_speed, index_value, hypothesis)
+        self._update_middle(t_ms, features, wrist_speed, middle_value, hypothesis)
+        if not self._index_pinch.pinched and not self._middle_pinch.pinched:
+            # Contact perdu avant la décision (glitch du suivi, effleurement) : rien.
+            self._back_to_active()
+            return
+        self._contact_frames += 1
+        self._try_decide(t_ms, features, index_value, middle_value, events)
+
+    def _update_holding(self, t_ms, features, wrist_speed, index_value, middle_value,
+                        events) -> None:
+        """PINCEMENT : clic déjà émis ; double-clic si l'index est tenu ; fin à l'ouverture."""
+        self.entry_block = "pincement_en_cours"
+        if self._held_finger == "middle":
+            ended = self._middle_pinch.update(
+                t_ms, middle_value, features.finger_extensions, features.finger_extensions_3d,
+                features.palm_width, self.closing_speed_middle, None, wrist_speed,
+            ) == "end"
+        elif self._held_finger == "index":
+            # Relâchement relatif autorisé : il sépare deux tapes rapides fusionnées.
+            ended = self._index_pinch.update(
+                t_ms, index_value, features.finger_extensions, features.finger_extensions_3d,
+                features.palm_width, self.closing_speed, self.closing_speed_3d, wrist_speed,
+                True,
+            ) == "end"
+        else:
+            # Contact refusé à la décision : on attend que les deux doigts soient ouverts.
+            self._update_index(t_ms, features, wrist_speed, index_value, GESTURE_INDEX)
+            self._update_middle(t_ms, features, wrist_speed, middle_value, GESTURE_MIDDLE)
+            ended = not self._index_pinch.pinched and not self._middle_pinch.pinched
+        if ended:
+            self._back_to_active()
+            return
+        if self.gesture in (LABEL_CLICK, LABEL_DOUBLE):
+            self._update_long_press(t_ms, events)
+
+    def _update_dragging(self, t_ms, features, wrist_speed, index_value, events) -> None:
+        """GLISSER : le bouton reste enfoncé jusqu'à l'ouverture du pouce-index. Le majeur ne
+        sert qu'au démarrage : s'il s'écarte en route, le glisser continue."""
+        self.entry_block = "pincement_en_cours"
+        event = self._index_pinch.update(
+            t_ms, index_value, features.finger_extensions, features.finger_extensions_3d,
+            features.palm_width, self.closing_speed, self.closing_speed_3d, wrist_speed,
+            False,  # jamais de relâchement relatif pendant un glisser (voir docs/journal.md)
+        )
+        if event == "end":
+            events.append(Release())
+            self._back_to_active()
+
+    # --- Décision et émission des gestes -------------------------------------------------------
+
+    def _try_decide(self, t_ms, features, index_value, middle_value, events) -> None:
+        middle_closing_ok = True
+        if self.pinch.min_middle_closing_speed > 0:
+            speed = self._middle_contact_closing
+            middle_closing_ok = (speed is not None
+                                 and speed >= self.pinch.min_middle_closing_speed)
+        gesture = decide_gesture(
+            self._index_pinch.pinched, self._middle_pinch.pinched, index_value, middle_value,
+            middle_closing_ok, self._contact_frames, self.pinch.min_press_frames,
+            max(self.pinch.decide_frames, self.pinch.min_press_frames),
+            self._contact_thresholds,
+        )
+        if gesture == AMBIGUOUS:
+            if self._contact_frames >= self.pinch.min_press_frames:
+                self._waited = True  # on attend au-delà de l'anti-glitch : cas ambigu
+            return
+        self.decision_ms = t_ms - self._contact_ms
+        self.ambiguous = self._waited
+        self.event_contact_ms = self._contact_ms
+        if gesture == GESTURE_INDEX:
+            self._emit_left_click(t_ms, features, events)
+        elif gesture == GESTURE_MIDDLE:
+            self._emit_right_click(events)
+        elif gesture == GESTURE_THREE:
+            self._start_drag(events)
+        else:
+            # Ni index, ni majeur valable (majeur seul qui ne s'est pas fermé, par ex.) : on
+            # ignore ce pincement jusqu'à l'ouverture des doigts.
+            self.state = State.HOLDING
+            self._held_finger = ""
+            self.gesture = ""
+            self.event_contact_ms = None
+
+    def _emit_left_click(self, t_ms, features, events) -> None:
+        self.state = State.HOLDING
+        self._held_finger = "index"
+        self._middle_pinch.reset()  # le majeur n'a plus de rôle dans ce pincement
+        self.gesture = LABEL_CLICK
+        self.gesture_event = LABEL_CLICK
+        if self.pointer.mode != "absolute":
+            events.append(Click("left", 1))
+            return
+        self._pin = self._pin_point(t_ms, features)
+        events.append(ClickAt(self._pin[0], self._pin[1], "left", 1))
+        self.pin_kind = "click_snap" if self._snapped else "click"
+        # Mémorisé pour aimanter le clic suivant (double-clic par deux tapes).
+        self._last_click_ms = t_ms
+        self._last_click_pin = self._pin
+        self._last_click_anchor = self._anchor
+        self._grace_anchor = self._anchor
+
+    def _emit_right_click(self, events) -> None:
+        self.state = State.HOLDING
+        self._held_finger = "middle"
+        self._forget_click_series()
+        self._index_pinch.reset_contact()
+        self.gesture = LABEL_RIGHT
+        self.gesture_event = LABEL_RIGHT
+        if self.pointer.mode != "absolute":
+            events.append(Click("right", 1))
+            return
+        self._pin = zone_to_screen(self._anchor[0], self._anchor[1], self.pointer.zone)
+        events.append(ClickAt(self._pin[0], self._pin[1], "right", 1))
+        self.pin_kind = "right"
+
+    def _start_drag(self, events) -> None:
+        self.state = State.DRAGGING
+        self._held_finger = "index"
+        self._forget_click_series()
+        self._middle_pinch.reset()
+        self.gesture = LABEL_DRAG
+        self.gesture_event = LABEL_DRAG
         if self.pointer.mode != "absolute":
             events.append(Press())
             return
-        self._pin = self._pin_point(t_ms, features)
+        self._pin = zone_to_screen(self._anchor[0], self._anchor[1], self.pointer.zone)
         events.append(PressAt(self._pin[0], self._pin[1]))
-        self.pin_kind = "press_snap" if self._snapped else "press"
-        # Le curseur est désormais au point épinglé : point de départ du rattrapage à venir.
-        self._last_target = self._pin
+        self.pin_kind = "press"
+
+    def _update_long_press(self, t_ms, events) -> None:
+        """Pincement pouce-index tenu : l'anneau se remplit ; à long_press_ms, double-clic au
+        point du clic, une seule fois par pincement. Windows voit un clic (au contact) puis un
+        double-clic, sans triple-clic si long_press_ms dépasse son délai de double-clic."""
+        if self._double_done:
+            self.hold_progress = 1.0
+            return
+        held = t_ms - self._contact_ms
+        long_press = self.pinch.long_press_ms
+        if long_press <= 0:
+            self.hold_progress = 0.0
+            return
+        self.hold_progress = min(1.0, held / long_press)
+        if held < long_press:
+            return
+        self._double_done = True
+        self.gesture = LABEL_DOUBLE
+        self.gesture_event = LABEL_DOUBLE
+        self.event_contact_ms = self._contact_ms
+        self.decision_ms = held
+        # Pas d'aimant ni d'exemption après : la tape suivante ne doit pas faire un triple-clic.
+        self._forget_click_series()
+        if self.pointer.mode != "absolute":
+            events.append(Click("left", 2))
+            return
+        events.append(ClickAt(self._pin[0], self._pin[1], "left", 2))
+        self.pin_kind = "double"
+
+    # --- Détecteurs -----------------------------------------------------------------------------
+
+    def _update_index(self, t_ms, features, wrist_speed, index_value, hypothesis):
+        """Détecteur pouce-index. Doigts libres de la règle anti-poing : ceux du geste supposé
+        (trois doigts : annulaire et auriculaire ; sinon majeur, annulaire, auriculaire)."""
+        free, pinching = self._guard_fingers(GESTURE_INDEX, hypothesis)
+        return self._index_pinch.update(
+            t_ms, index_value, features.finger_extensions, features.finger_extensions_3d,
+            features.palm_width, self.closing_speed, self.closing_speed_3d, wrist_speed,
+            False, self.second_tap_candidate, free, pinching,
+        )
+
+    def _update_middle(self, t_ms, features, wrist_speed, middle_value, hypothesis):
+        """Détecteur pouce-majeur (règle F sur la vitesse de fermeture du majeur)."""
+        free, pinching = self._guard_fingers(GESTURE_MIDDLE, hypothesis)
+        was_pinched = self._middle_pinch.pinched
+        if not was_pinched and self.pinch.min_middle_closing_speed > 0 \
+                and middle_value < self.pinch.middle_enter:
+            # Condition du majeur, AVANT d'accepter son contact : il doit se rapprocher du
+            # pouce. Main de profil, le majeur paraît collé au pouce sans bouger : ce n'est pas
+            # un contact (sinon il bloquerait les clics de l'index jusqu'à son ouverture).
+            speed = self.closing_speed_middle
+            if speed is None or speed < self.pinch.min_middle_closing_speed:
+                self._middle_pinch.last_block = BLOCK_CLOSING
+                return None
+        event = self._middle_pinch.update(
+            t_ms, middle_value, features.finger_extensions, features.finger_extensions_3d,
+            features.palm_width, self.closing_speed_middle, None, wrist_speed,
+            False, False, free, pinching,
+        )
+        if event == "start" and not was_pinched:
+            # Condition du majeur (min_middle_closing_speed) : jugée AU CONTACT du majeur.
+            self._middle_contact_closing = self.closing_speed_middle
+        return event
+
+    def _guard_fingers(self, finger: str, hypothesis: str | None):
+        """(doigts libres, doigts qui pincent ou None) pour la règle anti-poing du détecteur
+        `finger`, selon le geste supposé à cette image."""
+        if hypothesis == GESTURE_THREE:
+            if self.pinch.three_finger_guard == "pinching":
+                return FREE_FINGERS[GESTURE_THREE], PINCHING_FINGERS[GESTURE_THREE]
+            return FREE_FINGERS[GESTURE_THREE], None
+        return FREE_FINGERS[finger], None
+
+    # --- Curseur --------------------------------------------------------------------------------
+
+    def _move_cursor(self, pointer, events) -> None:
+        """Le curseur suit la main à chaque image. Après un événement épinglé (clic au point du
+        contact), un MoveTo vers la main est forcé : le curseur revient aussitôt sur la main."""
+        if self.pointer.mode == "absolute":
+            target = zone_to_screen(pointer[0], pointer[1], self.pointer.zone)
+            pinned = False
+            for event in events:
+                if isinstance(event, (ClickAt, PressAt)):
+                    pinned = True
+            if pinned or target != self._last_target:
+                events.append(MoveTo(target[0], target[1]))
+                self._last_target = target
+        elif self._prev_pointer is not None:
+            dx = pointer[0] - self._prev_pointer[0]
+            dy = pointer[1] - self._prev_pointer[1]
+            if dx != 0 or dy != 0:
+                events.append(Move(dx, dy))
+        self._prev_pointer = pointer
+
+    # --- Double-clic aimanté ---------------------------------------------------------------------
 
     def _pin_point(self, t_ms: float, features) -> tuple[float, float]:
-        """Point de l'écran où émettre le Press : le point du contact, ou, pour le 2e clic
-        d'un double-clic, les coordonnées exactes du 1er clic.
+        """Point de l'écran du clic gauche : le point du contact, ou, pour le 2e clic d'un
+        double-clic par deux tapes, les coordonnées exactes du 1er clic.
 
         Windows ne reconnaît un double-clic que si les deux clics tombent à ±2 pixels
         (SM_CXDOUBLECLK = 4) et à moins du délai de double-clic du système. Entre deux tapes,
-        la main se déplace de 1 à 21 px (logs du 2026-11-24 et du 2026-11-25). Le 2e appui est
-        donc « aimanté » sur le 1er s'il arrive à moins de `double_click_ms` du Press précédent
-        ET à moins de `double_click_snap` tailles de main de son point de contact. Une série
-        (triple-clic) reste aimantée sur le point du 1er clic."""
+        la main se déplace de 1 à 21 px (logs du 2026-11-24 et du 2026-11-25). Le 2e clic est
+        donc « aimanté » sur le 1er s'il arrive à moins de `double_click_ms` du clic précédent
+        ET à moins de `double_click_snap` tailles de main de son point de contact."""
         own = zone_to_screen(self._anchor[0], self._anchor[1], self.pointer.zone)
         self._snapped = False
         if self._last_click_ms is None or self.pinch.double_click_snap <= 0:
@@ -449,23 +643,9 @@ class GestureStateMachine:
         self._anchor = self._last_click_anchor  # la série garde le point du 1er clic
         return self._last_click_pin
 
-    def _release_in_place(self, t_ms: float, events: list[Event]) -> None:
-        """Fin d'un clic sur place : Release au point épinglé, puis le curseur rejoint la main."""
-        self._grace_anchor = self._anchor  # point du clic, pour l'exemption de la 2e tape
-        if self.pointer.mode != "absolute":
-            events.append(Release())
-            return
-        events.append(ReleaseAt(self._pin[0], self._pin[1]))
-        self.pin_kind = "release_snap" if self._snapped else "release"
-        # Mémorisé pour aimanter le clic suivant (double-clic) : instant du Press.
-        self._last_click_ms = self._press_ms
-        self._last_click_pin = self._pin
-        self._last_click_anchor = self._anchor
-        self._start_catch_up(t_ms)
-
     def _is_second_tap_candidate(self, pointer, features, wrist_speed) -> bool:
         """Ce contact peut-il être la 2e tape d'un double-clic ? (exemption de fermeture de la
-        règle F, voir PinchHysteresis). Il faut, après un clic sur place :
+        règle F, voir PinchHysteresis). Il faut, après un clic gauche :
         - la main à moins de `double_click_snap` tailles de main du point de ce clic ;
         - un poignet lent : vitesse connue et < `closing_grace_max_speed`.
         Logs réels : 26 vraies 2es tapes à 1-22 px du clic, poignet 0,08 à 0,68 ; contacts
@@ -480,30 +660,56 @@ class GestureStateMachine:
         dy = pointer[1] - self._grace_anchor[1]
         return (dx * dx + dy * dy) ** 0.5 / size <= self.pinch.double_click_snap
 
-    def _distance_from_anchor(self, pointer, features) -> float:
-        """Distance du point de pointage au point de contact, en tailles de main."""
-        size = features.hand_size if features.hand_size > 1e-6 else 1e-6
-        dx = pointer[0] - self._anchor[0]
-        dy = pointer[1] - self._anchor[1]
-        return (dx * dx + dy * dy) ** 0.5 / size
+    # --- Remises à zéro --------------------------------------------------------------------------
 
-    def _start_catch_up(self, t_ms: float) -> None:
-        """Le curseur, figé jusqu'ici, va rejoindre la main progressivement (_catch_up)."""
-        self._catchup_start_ms = t_ms
-        self._catchup_from = self._last_target
+    def _activate(self, pointer) -> None:
+        self.state = State.ACTIVE
+        self._arm_start_ms = None
+        self._below_since_ms = None
+        self._prev_pointer = pointer  # pas de saut du curseur à l'activation
+        self._reset_pinch()
 
-    def _catch_up(self, t_ms: float, target: tuple[float, float]) -> tuple[float, float]:
-        """Quand le curseur cesse d'être figé (début d'un glisser, fin d'un clic ; pointage
-        absolu), il rejoint la main progressivement pendant `drag_catchup_ms` au lieu de sauter
-        du point figé à la main (le saut vaut jusqu'à drag_threshold tailles de main, une
-        centaine de pixels, ou double_click_snap après un double-clic aimanté).
-        Interpolation linéaire : figé + k x (main - figé), k passant de 0 à 1."""
-        if (self._catchup_start_ms is None or self._catchup_from is None
-                or self.pinch.drag_catchup_ms <= 0):
-            return target
-        k = (t_ms - self._catchup_start_ms) / self.pinch.drag_catchup_ms
-        if k >= 1:
-            self._catchup_start_ms = None  # rattrapage terminé
-            return target
-        u0, v0 = self._catchup_from
-        return (u0 + k * (target[0] - u0), v0 + k * (target[1] - v0))
+    def _go_idle(self, events) -> None:
+        """Retour en veille (main perdue ou baissée) : on ne laisse pas le bouton enfoncé."""
+        if self.state == State.DRAGGING:
+            events.append(Release())
+        self.state = State.IDLE
+        self._below_since_ms = None
+        self._arm_start_ms = None
+        self._reset_pinch()
+        self._forget_click_series()  # une série de clics ne survit pas à la veille
+
+    def _back_to_active(self) -> None:
+        """Fin d'un pincement : retour en ACTIF. Le détecteur de l'index garde l'instant de
+        sa fin (exemption de la 2e tape) ; celui du majeur repart de zéro."""
+        self.state = State.ACTIVE
+        self._held_finger = ""
+        self.gesture = ""
+        self.hold_progress = 0.0
+        self.contact_point = None
+        self._middle_contact_closing = None
+        if self._index_pinch.pinched:
+            self._index_pinch.reset_contact()
+        self._middle_pinch.reset()
+
+    def _reset_pinch(self) -> None:
+        self._index_pinch.reset()
+        self._middle_pinch.reset()
+        self._held_finger = ""
+        self.gesture = ""
+        self.hold_progress = 0.0
+        self.contact_point = None
+        self._middle_contact_closing = None
+
+    def _reset_closing(self) -> None:
+        self._closing.reset()
+        self._closing_3d.reset()
+        self._closing_middle.reset()
+        self.closing_speed = None
+        self.closing_speed_3d = None
+        self.closing_speed_middle = None
+
+    def _forget_click_series(self) -> None:
+        """Plus d'aimant de double-clic ni d'exemption de 2e tape pour le contact suivant."""
+        self._last_click_ms = None
+        self._grace_anchor = None

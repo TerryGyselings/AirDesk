@@ -1,11 +1,13 @@
 """Tests de la fusion des réglages : défauts < gestures.yaml < local.yaml < ligne de commande."""
 
+import pytest
 import yaml
 
 from airdesk.config import (
     CameraConfig,
     ZoneConfig,
     apply_cli_overrides,
+    apply_hand_override,
     load_config,
     merge_settings,
     read_yaml,
@@ -137,3 +139,44 @@ def test_save_keeps_the_other_sections(tmp_path):
     raw = read_yaml(path)
     assert raw["pinch"] == {"enter": 0.2}
     assert raw["camera"] == {"index": 1, "backend": "dshow", "width": 640, "height": 480}
+
+
+# --- Main dominante : --hand > local.yaml > gestures.yaml ----------------------------------------
+
+
+def test_hand_preference_priority(tmp_path):
+    main = write_yaml(tmp_path / "gestures.yaml", {"hand": {"preferred": "right"}})
+    local = write_yaml(tmp_path / "local.yaml", {"hand": {"preferred": "left"}})
+    from_files = load_config(main, local_path=local).hand
+    assert from_files.preferred == "left"  # local.yaml prime sur gestures.yaml
+    assert apply_hand_override(from_files, "right").preferred == "right"  # --hand prime
+    assert apply_hand_override(from_files, None).preferred == "left"  # option non donnée
+
+
+def test_unknown_hand_is_rejected_in_french():
+    with pytest.raises(ValueError, match="Main inconnue"):
+        apply_hand_override(load_config(local_path=None).hand, "both")
+
+
+# --- Réglages supprimés (vocabulaire à trois pincements) ----------------------------------------
+
+
+def test_removed_settings_in_an_old_local_yaml_are_ignored_with_a_warning(tmp_path, capsys):
+    main = write_yaml(tmp_path / "gestures.yaml", {"pinch": {"enter": 0.25}})
+    local = write_yaml(tmp_path / "local.yaml",
+                       {"pinch": {"click_mode": "press", "drag_threshold": 0.15,
+                                  "drag_catchup_ms": 100, "enter": 0.22}})
+    pinch = load_config(main, local_path=local).pinch
+    assert pinch.enter == 0.22
+    assert "click_mode" in capsys.readouterr().out
+
+
+def test_a_typo_in_a_setting_is_still_an_error(tmp_path):
+    main = write_yaml(tmp_path / "gestures.yaml", {"pinch": {"entre": 0.25}})
+    with pytest.raises(TypeError):
+        load_config(main, local_path=None)
+
+
+def test_project_long_press_is_above_the_windows_double_click_time():
+    """long_press_ms <= délai de double-clic (500 ms par défaut) ferait un triple-clic."""
+    assert load_config(local_path=None).pinch.long_press_ms > 500

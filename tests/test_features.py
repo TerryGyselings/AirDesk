@@ -295,3 +295,42 @@ def test_pinch_ratio_3d_on_normalized_points_is_unchanged():
     hand[4] = (0.40, 0.40, -0.05)
     assert pinch_ratio_3d(normalize_landmarks(hand)) == pytest.approx(
         compute_features(hand).pinch_ratio_3d)
+
+
+# --- Pouce-majeur et main gauche (vocabulaire à trois pincements) ----------------------------
+
+
+def test_pinch_middle_small_when_thumb_touches_the_middle_finger():
+    points = make_hand(fingers_extended=True, pinch=False)
+    points[4] = points[12]  # pouce sur le bout du majeur
+    f = compute_features(points)
+    assert f.pinch_middle < 0.05
+    assert f.pinch_middle_3d < 0.05
+    assert f.pinch_ratio > 0.2  # l'index, lui, est loin
+    apart = compute_features(make_hand(fingers_extended=True, pinch=False))
+    assert apart.pinch_middle > 0.5
+
+
+def mirror(points):
+    """Image miroir (x -> 1 - x) : une main droite devient une main gauche."""
+    mirrored = []
+    for x, y, z in points:
+        mirrored.append((1.0 - x, y, z))
+    return mirrored
+
+
+@pytest.mark.parametrize("pinch", [False, True])
+def test_left_hand_has_the_same_descriptors_as_the_right_hand(pinch):
+    """Les descripteurs ne sont que des distances : invariants par symétrie. Pouce, index et
+    majeur gardent les mêmes indices MediaPipe pour une main gauche (seul le côté change, et
+    il est corrigé par user_side, voir test_hand_selection.py)."""
+    right = compute_features(make_hand(fingers_extended=True, pinch=pinch), aspect=4 / 3)
+    left = compute_features(mirror(make_hand(fingers_extended=True, pinch=pinch)), aspect=4 / 3)
+    assert left.pinch_ratio == pytest.approx(right.pinch_ratio)
+    assert left.pinch_middle == pytest.approx(right.pinch_middle)
+    assert left.pinch_middle_3d == pytest.approx(right.pinch_middle_3d)
+    for i in range(4):
+        assert left.finger_extensions[i] == pytest.approx(right.finger_extensions[i])
+    assert left.palm_width == pytest.approx(right.palm_width)
+    assert left.palm_facing == pytest.approx(right.palm_facing)
+    assert left.open_palm == right.open_palm

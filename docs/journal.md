@@ -620,3 +620,142 @@ déposer quelque chose.
 Tests : la traversée réelle de 64 827 ms ne produit plus que le clic sur place qui la
 précède (le pic de 65 014 ms, poignet 5,54, n'entre plus) ; les 4 doubles-clics réels du
 17-10-10 donnent toujours 2 clics chacun.
+
+## 2026-12-22 — Vocabulaire souris à trois pincements
+
+Retour d'usage : le gel du curseur bouton enfoncé (mode press, puis rattrapage
+`drag_catchup_ms`) se ressent comme du lag. Nouveau vocabulaire, **reconnu au contact** par
+les doigts qui touchent le pouce, et non plus par la durée ou le déplacement :
+
+| Geste | Pincement | Effet |
+|---|---|---|
+| Clic gauche | pouce-index bref | `ClickAt` complet au contact, au point du contact |
+| Double-clic | pouce-index tenu `long_press_ms` | `ClickAt(count=2)` au même point, une fois |
+| Clic droit | pouce-majeur | `ClickAt(button=right)` au contact |
+| Glisser | pouce + index + majeur | `PressAt` au contact, le curseur suit, `Release` à l'ouverture |
+
+**Le curseur n'est plus jamais gelé.** Les clics sont complets et épinglés : l'actionneur
+place le curseur au point du contact, clique, puis le `MoveTo` émis dans la même image le
+ramène sur la main. Supprimés : `click_mode` (modes press / release), `drag_threshold`,
+`drag_catchup_ms` et le rattrapage. Dans un ancien `local.yaml`, ils sont ignorés avec un
+avertissement. `click_max_ms` ne sert plus qu'à l'analyse des jeux de données.
+
+### long_press_ms = 700
+
+Durée Press → Release des appuis sur place, 8 logs en mode press (262 clics) : médiane 172 ms,
+P90 421, P95 579, P99 1 406, **aucun clic entre 700 et 800 ms**.
+
+| long_press_ms | clics qui seraient devenus des doubles-clics |
+|---|---|
+| 500 | 19 (7,3 %) |
+| 600 | 12 (4,6 %) |
+| **700** | **11 (4,2 %)** |
+| 1000 | 6 (2,3 %) |
+
+Ces clics longs datent de l'ancien vocabulaire, où tenir ne coûtait rien. Plusieurs sont des
+tapes fusionnées d'avant `release_rise`. Contrainte : `long_press_ms` doit dépasser le délai
+de double-clic du système (500 ms). Sinon le clic du contact et le double-clic forment un
+triple-clic. `app.py` prévient au lancement si ce n'est pas le cas.
+
+### Discrimination index / majeur / trois doigts
+
+- Nouveaux descripteurs `pinch_middle` (bout du pouce → bout du majeur, même calcul que
+  `pinch_ratio`) et `pinch_middle_3d`. La mesure est configurable (`middle_measure`).
+- `classify_contact` et `decide_gesture` (logique pure, `pinch_rules.py`) :
+  - deux doigts en contact → trois doigts ;
+  - un doigt en contact et l'autre « nettement loin » → ce doigt ;
+  - sinon, attente d'au plus `decide_frames` images ;
+  - **en cas de doute : l'index, jamais trois doigts**.
+- Deux détecteurs `PinchHysteresis` : un sur l'index, un sur le majeur. Le glisser se
+  termine à l'ouverture du pouce-index : le majeur ne sert qu'au démarrage.
+- **Point de vigilance** : dans les sessions v4 (main droite), main tournée vers la gauche,
+  le bout du majeur paraît collé au pouce. `pinch_middle` 2D vaut alors 0,05-0,09 (P5),
+  0,13-0,17 (médiane) et 0,16-0,34 (P95) ; 0,24 en 3D. Main au repos de profil : médiane
+  0,15-0,27. Avec un seuil à 0,25, un clic gauche visé à gauche deviendrait un glisser.
+- **Seuils provisoires prudents** (validés le 2026-12-22, en attendant v5) :
+  - `middle_enter` 0,10 ;
+  - `middle_far` 0,20 ;
+  - `index_far` 0,20 ;
+  - `min_middle_closing_speed` 0,4. Le majeur doit se rapprocher du pouce au contact, comme
+    la règle F. Cette condition s'applique **avant** d'accepter le contact du majeur. Sinon,
+    un majeur immobile collé au pouce (profil) bloquerait les clics de l'index.
+- **Rejeu des sessions v4** (`scripts/analyse_vocabulaire.py`, index seul) :
+  - mesure 2D : 2 clics gauches deviennent des glisser (1 au centre, 1 à gauche), avec ou
+    sans la condition de fermeture ;
+  - mesure 3D : 0.
+  C'est un indice pour `middle_measure: ratio3d`, mais il ne repose que sur 2 cas : à
+  confirmer sur v5.
+- Limites connues, à mesurer sur v5 :
+  - `index_far` 0,20 est **sous** `enter` (0,25), donc cette marge n'a pas d'effet. Un
+    pincement à trois doigts dont le majeur touche le premier donne un clic droit, sauf si
+    l'index arrive dans les 2 images ;
+  - le passage main ouverte → profil peut « fermer » le majeur à l'image (vitesse de
+    fermeture élevée sans vrai geste) : séquence `main_repos_profil_gauche`.
+
+### Anti-poing : règle des doigts libres
+
+La règle « un autre doigt ouvert » devient « au moins un doigt **libre** non replié ». Les
+doigts libres sont ceux qui ne pincent pas :
+
+- index : majeur, annulaire, auriculaire ;
+- majeur : index, annulaire, auriculaire ;
+- trois doigts : annulaire, auriculaire.
+
+Sur les images v4 (pinch_ratio < 0,25) :
+
+| variante | pincements acceptés | poings acceptés |
+|---|---|---|
+| doigts libres (= règle d'origine pour l'index) | 98,9 % | 1,6 % |
+| doigts qui pincent non repliés (index ≥ 0,55) | 93,2 % | 5,5 % |
+| les deux | 92,1 % | 1,2 % |
+
+« Doigts qui pincent non repliés » seul est moins bon. Pour les trois doigts, beaucoup de
+gens replient annulaire et auriculaire en pinçant : la variante `three_finger_guard:
+pinching` (index et majeur non repliés, extension ≥ `pinching_min_extension` 0,55) est
+implémentée. `free` reste le défaut en attendant v5, qui comparera les deux.
+
+Les garde-fous restent tous pertinents, et plus encore : tout contact accepté émet
+maintenant un clic immédiat, alors qu'avant un pincement bref sans Press ne faisait rien.
+
+- **Règle F** (fermeture) : calculée sur le doigt en contact. L'exemption de la 2e tape ne
+  vaut que pour l'index.
+- **`max_contact_speed`** 1,8 : conservé.
+- **`release_rise`** : conservé pour l'index tenu. Sans lui, des tapes fusionnées de plus de
+  700 ms feraient un double-clic fantôme. Jamais pendant un glisser.
+- **`release_fast_margin`**, **`release_grace_ms`**, **`release_cancel_margin`** :
+  conservés.
+
+### Deux mains
+
+- La main dominante (`--hand right|left` > `local.yaml` > `gestures.yaml`) pilote dès
+  qu'elle est visible.
+- L'autre main ne pilote que si la dominante est absente, après son propre geste
+  d'activation.
+- Si la dominante revient, elle reprend la main **après son geste d'activation** (ouverte
+  dans la zone pendant `hold_ms`). Une dominante posée au repos ne coupe pas l'autre main
+  (choix de l'utilisateur).
+- Tant que l'autre main pilote : 2 mains par image (≈ 10 ms de plus).
+- Main gauche :
+  - `user_side` corrige déjà le miroir ;
+  - les descripteurs ne sont que des distances, donc invariants par symétrie (test : une
+    main miroir donne les mêmes valeurs) ;
+  - pouce, index et majeur gardent les mêmes indices MediaPipe.
+
+### Outils
+
+- Log : colonnes `pinch_middle`, `pinch_middle_3d`, `closing_speed_middle`, `gesture`,
+  `decision_ms`, `ambiguous`, `pilot_side`, `takeover`.
+- `analyse_log.py` : nombre de chaque geste, latence par geste, cas ambigus et leur issue,
+  durée des pincements index (anciens logs compris) avec le compromis de `long_press_ms`.
+- Protocole v5 (`record_gestures.py --protocol 5`) : main droite puis gauche ; pouce-index,
+  pouce-majeur et trois doigts répétés, au centre et à gauche ; trois doigts maintenus en
+  déplaçant la main ; poing ; repos à gauche.
+- Analyse v5 : nouveau module `vocabulary_analysis.py` et script `analyse_vocabulaire.py`,
+  à part de `analyse_gestures.py` (déjà long) pour rester lisibles. Le script donne :
+  - la matrice de confusion par rejeu de la **vraie** machine à états ;
+  - les seuils au contact (marge et Youden, 2D et 3D) ;
+  - la fermeture du majeur comparée aux seuils statiques ;
+  - le taux de refus des trois doigts par chaque garde.
+
+**Ordre convenu** : enregistrement v5, puis analyse et seuils, et seulement ensuite le test
+de la souris.
