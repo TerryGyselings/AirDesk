@@ -150,6 +150,9 @@ class GestureStateMachine:
         if pinch.three_finger_guard not in ("free", "pinching"):
             raise ValueError(f"three_finger_guard inconnu : '{pinch.three_finger_guard}'. "
                              "Choix : free, pinching.")
+        if pinch.drag_release_grace_ms < 0:
+            raise ValueError("drag_release_grace_ms doit être positif ou nul "
+                             f"(reçu : {pinch.drag_release_grace_ms}).")
         self.engagement = engagement
         self.pinch = pinch
         self.pointer = pointer
@@ -187,7 +190,7 @@ class GestureStateMachine:
         self._index_pinch = PinchHysteresis(
             pinch.rule, index_thresholds, pinch.exit, pinch.release_grace_ms,
             pinch.exit_on_fold, pinch.release_cancel_margin, pinch.release_fast_margin,
-            pinch.release_rise,
+            pinch.release_rise, pinch.drag_release_grace_ms,
         )
         self._middle_pinch = PinchHysteresis(
             pinch.rule, middle_thresholds, pinch.middle_exit, pinch.release_grace_ms,
@@ -431,13 +434,15 @@ class GestureStateMachine:
             self._update_long_press(t_ms, events)
 
     def _update_dragging(self, t_ms, features, wrist_speed, index_value, events) -> None:
-        """GLISSER : le bouton reste enfoncé jusqu'à l'ouverture du pouce-index. Le majeur ne
-        sert qu'au démarrage : s'il s'écarte en route, le glisser continue."""
+        """GLISSER : le bouton reste enfoncé jusqu'à l'ouverture du pouce-index, tenue
+        `drag_release_grace_ms` sans interruption (ni relâchement rapide, ni relâchement
+        relatif : voir PinchHysteresis). Le majeur ne sert qu'au démarrage : s'il s'écarte en
+        route, le glisser continue."""
         self.entry_block = "pincement_en_cours"
         event = self._index_pinch.update(
             t_ms, index_value, features.finger_extensions, features.finger_extensions_3d,
             features.palm_width, self.closing_speed, self.closing_speed_3d, wrist_speed,
-            False,  # jamais de relâchement relatif pendant un glisser (voir docs/journal.md)
+            dragging=True,
         )
         if event == "end":
             events.append(Release())

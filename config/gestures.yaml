@@ -35,34 +35,38 @@ pinch:
   # 600 -> 12, 700 -> 11 (4,2 %), 1000 -> 6. Doit DÉPASSER le délai de double-clic du
   # système (500 ms), sinon le clic du contact + le double-clic = triple-clic.
   long_press_ms: 700
-  # Mesure pouce-majeur : ratio (2D) ou ratio3d. ATTENTION (sessions v4, main droite) : de
-  # profil, le majeur paraît collé au pouce en 2D (pincements index visés à GAUCHE :
-  # pinch_middle médiane 0,13-0,17 ; 0,24 en 3D). À départager par l'enregistrement v5.
+  # Seuils du majeur RÉGLÉS SUR LE PROTOCOLE v5 (2026-12-22, P01, main droite puis gauche,
+  # data/datasets/2026-12-22_15-26-00.csv, scripts/analyse_vocabulaire.py).
+  # Mesure pouce-majeur : ratio (2D) ou ratio3d. v5 : ratio retenu.
   middle_measure: ratio
-  # SEUILS PROVISOIRES PRUDENTS (en attendant v5) : en cas de doute, clic gauche, jamais
-  # trois doigts. Majeur en contact sous middle_enter ; « nettement loin » au-dessus de
-  # middle_far (index seul décidé sans attendre) ; entre les deux : attente de decide_frames
-  # images, puis index. index_far : index « nettement écarté » pour un clic droit. Il doit
-  # rester AU-DESSUS de enter : sinon un index en contact compterait comme loin, et le début
-  # d'un pincement à trois doigts (majeur arrivé le premier) deviendrait un clic droit
-  # (erreur du 2026-12-22 avec 0,20, corrigée à 0,45).
-  middle_enter: 0.10
-  middle_exit: 0.40
-  middle_far: 0.20
-  index_far: 0.45
+  # Majeur en contact sous middle_enter. Au contact : clics droits P95 0,23, trois doigts
+  # P95 0,19 -> 0,24.
+  middle_enter: 0.24
+  # Fin du clic droit au-dessus de middle_exit. Main gauche : entre deux tapes, le majeur ne
+  # se rouvre qu'à 0,32-0,44 ; avec 0,40, des tapes fusionnaient -> 0,30.
+  middle_exit: 0.30
+  # Majeur « nettement loin » au-dessus de middle_far : index seul décidé sans attendre.
+  # Pendant un clic gauche, le majeur reste au-dessus de 0,57 (P5) -> 0,45. Entre
+  # middle_enter et middle_far : attente de decide_frames images, puis index (en cas de
+  # doute : clic gauche, jamais trois doigts).
+  middle_far: 0.45
+  # Index « nettement écarté » au-dessus de index_far : clic droit sans attendre. Doit rester
+  # AU-DESSUS de enter (0,25) : sinon un index en contact compterait comme loin, et le début
+  # d'un pincement à trois doigts deviendrait un clic droit (erreur corrigée le 2026-12-22).
+  index_far: 0.30
   # Trois doigts et clic droit exigent que le majeur se RAPPROCHE du pouce au contact
-  # (baisse de la mesure par seconde, sur 200 ms, comme la règle F) : de profil, le majeur
-  # est déjà à côté du pouce sans bouger. 0 = pas de condition.
-  min_middle_closing_speed: 0.4
+  # (baisse par seconde sur 200 ms, comme la règle F). v5 : sans effet sur le rejeu ->
+  # DÉSACTIVÉE (0) ; le code est gardé pour d'autres utilisateurs ou d'autres caméras.
+  min_middle_closing_speed: 0
   # Attente maximale d'un cas ambigu (images, ≈ 100 ms à 30 i/s).
   decide_frames: 3
-  # Anti-poing des trois doigts : free = annulaire ou auriculaire non replié (règle des
-  # doigts libres) ; pinching = index ET majeur non repliés vers la paume (extension >=
-  # pinching_min_extension). Beaucoup de gens replient annulaire et auriculaire en pinçant à
-  # trois doigts : à départager par v5. Sessions v4 (index) : « index >= 0,55 » accepte 5,5 %
-  # des images de poing contre 1,6 % pour la règle des doigts libres.
-  three_finger_guard: free
-  pinching_min_extension: 0.55
+  # Anti-poing des trois doigts : free = annulaire ou auriculaire non replié (doigts
+  # libres) ; pinching = index ET majeur non repliés vers la paume (extension >=
+  # pinching_min_extension). v5 : trois doigts acceptés 96 % avec pinching contre 3 % avec
+  # free (annulaire et auriculaire repliés en pinçant) ; poings acceptés : 0 % -> pinching,
+  # 0,45.
+  three_finger_guard: pinching
+  pinching_min_extension: 0.45
   # Pointage absolu : double-clic aimanté (deux tapes rapides). Un 2e clic gauche à moins de
   # double_click_ms du clic précédent ET à moins de double_click_snap tailles de main de son
   # point de contact est émis au pixel exact du 1er clic (Windows exige ±2 px). auto = délai
@@ -123,6 +127,12 @@ pinch:
   # glisser pendant une traversée peut déplacer ou déposer quelque chose.
   # 2es tapes de double-clic : poignet 0,08 à 0,68, loin du seuil.
   max_contact_speed: 1.8
+  # Fin d'un GLISSER (trois doigts) : pouce-index ouverts (>= exit) SANS INTERRUPTION pendant
+  # ce temps (ms). Ni relâchement rapide (release_fast_margin) ni relâchement relatif
+  # (release_rise) pendant un glisser. v5 (trois_doigts_maintenu_main_gauche) : une seule
+  # image bruitée pendant un déplacement rapide lâchait le glisser, puis le pincement restant
+  # donnait un clic et un double-clic. Les clics gardent release_grace_ms / fast / rise.
+  drag_release_grace_ms: 150
   # Relâchement RELATIF (pincement pouce-index tenu, jamais pendant un glisser) : relâchement
   # quand la mesure
   # remonte de plus de release_rise au-dessus de son minimum depuis le contact (et au-dessus

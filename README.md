@@ -38,9 +38,12 @@ touchent le pouce, pas par la durée ni par le déplacement.
 - **Décision** : `min_press_frames` images de contact (2) contre les glitchs du suivi. Si le
   2e doigt est « entre deux » (ni loin, ni en contact), AirDesk attend au plus
   `decide_frames` images (3) ; en cas de doute, c'est un **clic gauche, jamais un glisser**.
-- **Seuils du majeur PROVISOIRES et prudents** (`middle_enter` 0,10, `middle_far` 0,20,
-  `index_far` 0,45, au-dessus de `enter`, `min_middle_closing_speed` 0,4) en attendant l'enregistrement v5 :
-  main de profil, le majeur paraît collé au pouce. Voir « Jeux de données » ci-dessous.
+- **Seuils du majeur réglés sur le protocole v5** (`middle_enter` 0,24, `middle_exit` 0,30,
+  `middle_far` 0,45, `index_far` 0,30, garde anti-poing des trois doigts `pinching`) :
+  voir `config/gestures.yaml` et le journal du 2026-12-22.
+- **Fin d'un glisser** : pouce-index ouverts sans interruption pendant
+  `drag_release_grace_ms` (150 ms). Un pic de suivi d'une ou deux images pendant un
+  mouvement rapide ne lâche plus l'objet. Pas de relâchement rapide ni relatif en glissant.
 - `long_press_ms` doit dépasser le délai de double-clic du système (500 ms), sinon le clic
   du contact et le double-clic forment un triple-clic (avertissement au lancement).
 - **Double-clic aimanté** : un 2e clic dans le délai de double-clic du système

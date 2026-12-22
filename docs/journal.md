@@ -803,3 +803,59 @@ Remis volontairement, l'ancien bug fait échouer ce test.
 
 Leçon : chaque script d'acquisition doit avoir un test de fumée qui exécute sa boucle. Les
 tests unitaires de la logique ne couvrent pas le câblage du script.
+
+## 2026-12-22 (suite) — Seuils v5 et fin de glisser robuste
+
+**Données** : protocole v5, P01, main droite puis gauche (22 séquences),
+`data/datasets/2026-12-22_15-26-00.csv`, `scripts/analyse_vocabulaire.py`.
+
+**Seuils retenus** (`config/gestures.yaml`) :
+
+| réglage | valeur | justification v5 |
+|---|---|---|
+| `middle_measure` | ratio | 3D pas meilleur au rejeu (125 contre 126 bons gestes sur 152) |
+| `middle_enter` | 0,24 | majeur au contact : clics droits P95 0,23 ; trois doigts P95 0,19 |
+| `middle_exit` | 0,30 | main gauche : le majeur ne se rouvre qu'à 0,32-0,44 entre deux tapes |
+| `middle_far` | 0,45 | pendant un clic gauche, majeur ≥ 0,58 (P5) ; trois doigts ≤ 0,19 (P95), J = 1,00 |
+| `index_far` | 0,30 | au-dessus de `enter` (0,25), comme corrigé plus tôt |
+| `min_middle_closing_speed` | 0 | sans effet au rejeu (variantes identiques), désactivé, code gardé |
+| `three_finger_guard` | pinching | trois doigts acceptés 97 % contre 3 % avec free ; poings 0 % dans les deux cas |
+| `pinching_min_extension` | 0,45 | trois doigts P5 0,59, poing P95 0,31 : milieu de la marge (+0,28) |
+
+La fermeture du majeur ne sépare pas les gestes : majeur et trois doigts P5 0,27, contre
+index P95 1,93 (J = 0,45). Quand la main bouge, la mesure du majeur varie aussi pendant
+un clic gauche.
+
+**Bug du glisser corrigé** (`trois_doigts_maintenu_main_gauche`) : pendant un déplacement
+rapide, une seule image bruitée au-dessus de `exit + release_fast_margin` relâchait le
+glisser. Le pincement restant donnait ensuite un clic puis un double-clic (rejeu sans
+correctif : glisser, clic, clic, double-clic). Désormais, pendant un glisser :
+
+- pas de relâchement rapide ;
+- pas de `release_rise` ;
+- relâchement seulement après `drag_release_grace_ms` (150 ms) d'ouverture continue (mesure
+  ≥ `exit` à chaque image ; une image en dessous fait repartir la confirmation).
+
+Rejeu : un seul glisser. Les clics gardent `release_grace_ms`, `release_fast_margin` et
+`release_rise`.
+
+**Rejeu de la configuration finale** (nombre de gestes émis / essais) :
+
+- index : 45 clics sur 50, 0 glisser ;
+- majeur : 32 clics droits sur 50 ;
+- trois doigts : 49 glisser sur 52 ;
+- négatifs : 0 geste.
+
+Erreurs restantes :
+
+- majeur → clic gauche avec la main droite tournée vers la gauche : 8 sur 10. C'est un
+  défaut de MediaPipe : le majeur est caché par l'index, qui paraît contre le pouce. Non
+  corrigé, par décision.
+- main gauche tournée vers la gauche : 4 sur 10 ;
+- majeur → glisser, main gauche : 3 (1 à gauche, 2 à droite) ;
+- `trois_doigts_maintenu_main_droite` : 3 glisser. Ce sont de vraies ouvertures dans les
+  données (611 ms jusqu'à 0,84, puis 406 ms jusqu'à 0,60), pas du bruit ; la pointe de
+  95 ms à 0,42 ne coupe plus.
+
+Limite : un seul participant et une seule session. Il faut valider à l'usage (`--log`)
+avant de figer ces seuils.

@@ -543,3 +543,18 @@ def test_pinching_guard_checks_the_fingers_that_pinch():
     fist = (0.4, 0.4, 0.4, 0.4)
     assert entry_block_reason("D", 0.1, fist, fist, thresholds, free_fingers=(2, 3),
                               pinching_fingers=(0, 1)) == BLOCK_PINCHING_FOLDED
+
+
+EXT4 = (1.4, 1.4, 1.4, 1.4)
+
+
+def test_drag_mode_ignores_the_fast_release_and_needs_a_continuous_opening():
+    h = PinchHysteresis("A", T, exit=0.40, release_grace_ms=66, release_fast_margin=0.05,
+                        release_rise=0.15, drag_release_grace_ms=150)
+    assert h.update(0, 0.1, EXT4, EXT4) == "start"
+    # Pic à 0,9 (> exit + marge) : en mode normal, relâchement immédiat ; en glisser, non.
+    assert h.update(33, 0.9, EXT4, EXT4, dragging=True) is None
+    assert h.update(66, 0.1, EXT4, EXT4, dragging=True) is None  # annulé
+    assert h.update(99, 0.5, EXT4, EXT4, dragging=True) is None
+    assert h.update(198, 0.5, EXT4, EXT4, dragging=True) is None  # 99 ms
+    assert h.update(249, 0.5, EXT4, EXT4, dragging=True) == "end"  # 150 ms

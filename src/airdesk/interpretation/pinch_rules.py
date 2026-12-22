@@ -420,6 +420,13 @@ class PinchHysteresis:
       à un seuil fixe. Seulement si l'appelant l'autorise (`allow_rise_release`) : la machine
       ne le fait que pendant un appui sur place, car pendant un glisser les doigts bougent
       autant (ruptures, voir docs/journal.md). 0 = désactivé.
+    - Mode GLISSER (`dragging=True`, 2026-12-22) : ni relâchement rapide, ni relâchement
+      relatif, et relâchement seulement après `drag_release_grace_ms` d'ouverture CONTINUE
+      (mesure >= exit à chaque image ; une seule image en dessous annule, sans la marge
+      d'annulation). Constaté sur le protocole v5 (trois_doigts_maintenu_main_gauche) : une
+      seule image bruitée au-dessus de exit + release_fast_margin, pendant un déplacement
+      rapide, lâchait le glisser ; le pincement restant devenait un clic puis un double-clic.
+      None = même délai que release_grace_ms.
 
     `update` renvoie "start", "end" ou None. `release_ms` : début du relâchement en cours
     (None sinon) ; après "end", c'est l'instant où le relâchement a commencé, la vraie fin du
@@ -438,6 +445,7 @@ class PinchHysteresis:
         release_cancel_margin: float = 0.0,
         release_fast_margin: float = 0.0,
         release_rise: float = 0.0,
+        drag_release_grace_ms: float | None = None,
     ):
         if rule not in RULE_CONDITIONS:
             raise ValueError(f"Règle inconnue : '{rule}'. Choix possibles : {', '.join(RULES)}.")
@@ -449,6 +457,9 @@ class PinchHysteresis:
         self.release_cancel_margin = release_cancel_margin
         self.release_fast_margin = release_fast_margin
         self.release_rise = release_rise
+        if drag_release_grace_ms is None:
+            drag_release_grace_ms = release_grace_ms
+        self.drag_release_grace_ms = drag_release_grace_ms
         self.reset()
 
     def reset(self) -> None:
@@ -484,6 +495,7 @@ class PinchHysteresis:
         second_tap_candidate: bool = False,
         free_fingers: tuple[int, ...] = (1, 2, 3),
         pinching_fingers: tuple[int, ...] | None = None,
+        dragging: bool = False,
     ) -> str | None:
         if not self.pinched:
             # Exemption F / F3D : 2e tape d'un double-clic, juste après un relâchement ET
@@ -506,6 +518,8 @@ class PinchHysteresis:
             return None
 
         self.last_block = None
+        if dragging:
+            return self._update_drag_release(t_ms, pinch_value)
         # Remontée nette au-dessus du creux (tape suivante d'un double-clic) : relâchement.
         if self.min_value is None or pinch_value < self.min_value:
             self.min_value = pinch_value
@@ -540,6 +554,22 @@ class PinchHysteresis:
         if self.release_ms is None:
             self.release_ms = t_ms
         if t_ms - self.release_ms >= self.release_grace_ms:
+            self.pinched = False
+            self.last_end_ms = t_ms
+            return "end"
+        return None
+
+    def _update_drag_release(self, t_ms: float, pinch_value: float) -> str | None:
+        """Fin d'un glisser : seulement après drag_release_grace_ms d'ouverture continue
+        (mesure >= exit à chaque image). Pas de relâchement rapide ni relatif : pendant un
+        glisser, un pic d'une ou deux images (suivi bruité en plein mouvement) ne doit pas
+        lâcher l'objet."""
+        if pinch_value < self.exit:
+            self.release_ms = None  # le pincement continue : la confirmation repart de zéro
+            return None
+        if self.release_ms is None:
+            self.release_ms = t_ms
+        if t_ms - self.release_ms >= self.drag_release_grace_ms:
             self.pinched = False
             self.last_end_ms = t_ms
             return "end"

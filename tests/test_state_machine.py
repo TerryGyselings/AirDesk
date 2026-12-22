@@ -417,8 +417,59 @@ def test_three_finger_pinch_drags_from_the_contact_point():
         position = (0.54 + 0.02 * i, 0.50)
         assert m.update(t, THREE, position) == [MoveTo(*pin(position))]
         t += 33
-    assert m.update(t, OPEN, (0.64, 0.50)) == [Release(), MoveTo(*pin((0.64, 0.50)))]
+    # Ouverture : le bouton n'est relâché qu'après drag_release_grace_ms (150 ms) d'ouverture
+    # continue ; le curseur continue de suivre la main pendant la confirmation.
+    assert m.update(t, OPEN, (0.64, 0.50)) == [MoveTo(*pin((0.64, 0.50)))]
+    assert m.state == State.DRAGGING
+    assert m.update(t + 150, OPEN, (0.66, 0.50)) == [Release(), MoveTo(*pin((0.66, 0.50)))]
     assert m.state == State.ACTIVE
+
+
+@pytest.mark.parametrize("spike_frames", [1, 2])
+def test_a_one_or_two_frame_spike_does_not_release_the_drag(spike_frames):
+    """Bug du protocole v5 (trois_doigts_maintenu_main_gauche) : pendant un déplacement
+    rapide, une image bruitée au-dessus de exit + release_fast_margin lâchait le glisser,
+    puis le pincement restant donnait un clic et un double-clic. Pendant un glisser : ni
+    relâchement rapide, ni relâchement relatif, et 150 ms d'ouverture continue."""
+    m = new_machine(release_fast_margin=0.05, release_rise=0.15, release_grace_ms=66,
+                    drag_release_grace_ms=150, long_press_ms=700)
+    t = activate(m)
+    t, _ = run(m, t, [THREE, THREE])
+    spike = features(pinch_ratio=0.80, pinch_middle=0.05)  # bien au-dessus de exit + marge
+    frames = [THREE] * 3 + [spike] * spike_frames + [PINCH] * 30  # puis 1 s de pincement
+    _, events = run(m, t, frames)
+    assert only(events, Release) == []
+    assert only(events, ClickAt) == []  # ni clic, ni double-clic fantôme
+    assert m.state == State.DRAGGING
+
+
+def test_a_real_opening_releases_the_drag_after_the_grace():
+    m = new_machine(release_fast_margin=0.05, drag_release_grace_ms=150)
+    t = activate(m)
+    t, _ = run(m, t, [THREE, THREE])
+    t0 = t
+    released_at = None
+    for i in range(10):
+        if only(m.update(t0 + 33 * i, OPEN, P), Release):
+            released_at = 33 * i
+            break
+    assert released_at is not None
+    assert 150 <= released_at < 200  # pas avant 150 ms d'ouverture continue
+    assert m.state == State.ACTIVE
+
+
+def test_an_opening_interrupted_by_a_re_pinch_starts_over():
+    m = new_machine(drag_release_grace_ms=150)
+    t = activate(m)
+    t, _ = run(m, t, [THREE, THREE])
+    t, events = run(m, t, [OPEN] * 3 + [PINCH] + [OPEN] * 3)  # 99 ms, re-pince, 99 ms
+    assert only(events, Release) == []
+    assert m.state == State.DRAGGING
+
+
+def test_negative_drag_release_grace_is_rejected_in_french():
+    with pytest.raises(ValueError, match="drag_release_grace_ms"):
+        new_machine(drag_release_grace_ms=-1)
 
 
 def test_middle_finger_leaving_alone_does_not_end_the_drag():
@@ -546,7 +597,7 @@ def test_relative_pointing_uses_plain_clicks_and_press():
     assert only(events, Click) == [Click("left", 1), Click("left", 2)]
     t, events = run(m, t, [MIDDLE, MIDDLE, OPEN])
     assert only(events, Click) == [Click("right", 1)]
-    _, events = run(m, t, [THREE, THREE, OPEN])
+    _, events = run(m, t, [THREE, THREE] + [OPEN] * 6)  # ouverture tenue > 150 ms
     assert only(events, (Press, Release)) == [Press(), Release()]
 
 
@@ -608,13 +659,14 @@ def test_project_configuration_keeps_the_safeguards():
     assert pinch.long_press_ms > 500
 
 
-def test_project_configuration_is_cautious_until_the_v5_data():
-    """Seuils provisoires prudents (2026-12-22) : en cas de doute, clic gauche."""
+def test_project_configuration_is_consistent_after_the_v5_data():
+    """Seuils réglés sur le protocole v5 (2026-12-22) : cohérence entre eux."""
     pinch = load_config(local_path=None).pinch
-    assert pinch.middle_enter <= 0.10
-    assert pinch.middle_far >= 0.20
-    assert pinch.min_middle_closing_speed >= 0.4
     assert pinch.index_far > pinch.enter  # sinon un index en contact compterait comme loin
+    assert pinch.middle_enter < pinch.middle_far  # une zone de doute entre les deux
+    assert pinch.middle_enter < pinch.middle_exit  # hystérésis du clic droit
+    assert pinch.three_finger_guard == "pinching"
+    assert pinch.drag_release_grace_ms >= pinch.release_grace_ms
 
 
 # --- Séquences réelles (logs du 2026-11-24 et 25, majeur supposé loin) -------------------------
@@ -830,6 +882,10 @@ def test_no_second_tap_candidate_after_a_drag():
     for i in range(len(closing_three)):
         m.update(t + 300 + 33 * i, closing_three[i], P, 0.2)
     assert m.state == State.DRAGGING
-    assert not re_pinch_after(m, t + 600, P)
+    for dt in range(500, 700, 33):  # ouverture tenue 200 ms : fin du glisser
+        m.update(t + dt, OPEN, P, 0.2)
     assert m.state == State.ACTIVE
-    assert m.entry_block == "fermeture"
+    # Après un glisser, un nouveau contact n'est jamais candidat 2e tape (pas d'exemption de
+    # fermeture). Depuis drag_release_grace_ms, la fin du glisser demande 150 ms d'ouverture :
+    # le contact suivant montre alors une vraie fermeture, et il est accepté normalement.
+    assert not re_pinch_after(m, t + 700, P)

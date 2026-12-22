@@ -90,6 +90,9 @@ class PinchConfig:
     # double-clic du système (lu par app.py). double_click_snap 0 = pas d'aimant.
     double_click_ms: float | str = 500
     double_click_snap: float = 0.0
+    # Fin d'un GLISSER : pouce-index ouverts (>= exit) sans interruption pendant ce temps (ms).
+    # Ni relâchement rapide, ni relâchement relatif pendant un glisser.
+    drag_release_grace_ms: float = 150
     # Relâchement relatif : remontée de la mesure au-dessus de son minimum pendant l'appui,
     # pendant un appui sur place seulement. 0 = désactivé.
     release_rise: float = 0.0
