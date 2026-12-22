@@ -109,6 +109,52 @@ class PinchConfig:
 
 
 @dataclass(frozen=True)
+class ScrollConfig:
+    """Défilement à deux doigts (index et majeur tendus, comme sur un pavé tactile), voir
+    interpretation/scroll.py. Distances en tailles de main. Seuils PROVISOIRES du
+    2026-12-22, à régler avec le protocole v6 (scripts/analyse_defilement.py)."""
+
+    enabled: bool = True
+    # Posture : index et majeur tendus, annulaire et auriculaire repliés, pouce loin.
+    min_finger_extension: float = 0.85
+    max_folded_extension: float = 0.65
+    min_thumb_distance: float = 0.70
+    max_thumb_closing_speed: float = 0.4  # un pouce qui approche = un pincement qui commence
+    max_index_middle_gap: float = 0.6
+    enter_frames: int = 5  # images de posture stable avant d'entrer en défilement
+    exit_grace_ms: float = 150  # posture quittée pendant ce temps : sortie
+    # Mouvement : crans de molette par taille de main parcourue, sens naturel (le contenu
+    # suit la main), axe verrouillé au-delà de axis_lock_distance, bande morte dead_zone.
+    gain: float = 6.0
+    natural: bool = True
+    axis_lock_distance: float = 0.15
+    dead_zone: float = 0.02
+    # Curseur à la sortie : "absorb" (l'écart curseur-main se résorbe avec le mouvement de
+    # la main, sans retard ni saut) ou "jump" (le curseur rejoint la main tout de suite).
+    exit_cursor: str = "absorb"
+    absorb_ratio: float = 0.5
+
+    def __post_init__(self):
+        errors = []
+        for name in ("min_finger_extension", "max_folded_extension", "min_thumb_distance",
+                     "max_thumb_closing_speed", "max_index_middle_gap", "exit_grace_ms",
+                     "gain", "axis_lock_distance", "dead_zone"):
+            if getattr(self, name) < 0:
+                errors.append(f"scroll.{name} doit être positif ou nul")
+        if self.enter_frames < 1:
+            errors.append("scroll.enter_frames doit valoir au moins 1")
+        if self.dead_zone >= self.axis_lock_distance and self.axis_lock_distance > 0:
+            errors.append("scroll.dead_zone doit rester sous scroll.axis_lock_distance")
+        if self.exit_cursor not in ("absorb", "jump"):
+            errors.append(f"scroll.exit_cursor inconnu : '{self.exit_cursor}' "
+                          "(choix : absorb, jump)")
+        if not 0 < self.absorb_ratio <= 1:
+            errors.append("scroll.absorb_ratio doit être dans ]0, 1]")
+        if errors:
+            raise ValueError("Réglages de défilement invalides : " + " ; ".join(errors) + ".")
+
+
+@dataclass(frozen=True)
 class QualityConfig:
     """Garde-fou de taille de main (interpretation/quality.py). PAS ENCORE branché."""
 
@@ -208,6 +254,7 @@ class Config:
     fingers: FingersConfig
     quality: QualityConfig
     hand: HandConfig
+    scroll: ScrollConfig = field(default_factory=ScrollConfig)
 
 
 def read_yaml(path: Path) -> dict:
@@ -262,6 +309,7 @@ def load_config(path: Path | None = None, local_path: Path | None = LOCAL_CONFIG
         fingers=FingersConfig(**raw.get("fingers", {})),
         quality=QualityConfig(**raw.get("quality", {})),
         hand=HandConfig(**raw.get("hand", {})),
+        scroll=ScrollConfig(**raw.get("scroll", {})),
     )
 
 

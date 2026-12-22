@@ -42,6 +42,7 @@ from airdesk.interpretation.features import (
 )
 from airdesk.interpretation.pinch_rules import ClosingSpeed
 from airdesk.perception import HandTracker
+from airdesk.scroll_analysis import SCROLL_CUES, scroll_cue
 from airdesk.session_log import HAND_COLUMNS, build_metadata, hand_columns
 from airdesk.ui.debug_view import BONES
 
@@ -57,7 +58,11 @@ METRONOME_FLASH_MS = 300  # durée d'affichage de « PINCE ! » au début de cha
 # 5 = vocabulaire à trois pincements (2026-12-22) : pincements pouce-index, pouce-majeur et
 #     à trois doigts, au centre et en visant la gauche, main droite PUIS main gauche
 #     (étiquettes suffixées _main_droite / _main_gauche) ; colonnes hand_side,
-#     pinch_middle, pinch_middle_3d, closing_speed_middle, closing_speed_middle_3d.
+#     pinch_middle, pinch_middle_3d, closing_speed_middle, closing_speed_middle_3d ;
+# 6 = défilement à deux doigts (2026-12-22) : défilements vertical / horizontal au centre et
+#     de profil, lents, débrayages, alternance main ouverte <-> deux doigts ; négatifs :
+#     main ouverte qui pointe vite, glisser à trois doigts, poing, main au repos de profil.
+#     Main droite puis main gauche. Colonne index_middle_gap.
 PROTOCOL_VERSION = 4  # protocole par défaut (option --protocol)
 HAND_CHANGE_MS = 8000  # pause pour changer de main (protocole 5)
 HAND_LABELS = {"right": "main_droite", "left": "main_gauche"}
@@ -203,9 +208,55 @@ SEQUENCES_V5_LEFT_HAND_MIRROR = [
 ]
 
 
+# Côté où la main passe de profil : la main droite qui vise la GAUCHE de l'écran, la main
+# gauche qui vise la DROITE (avant-bras tourné vers l'intérieur).
+PROFILE_SIDE = {"right": "GAUCHE", "left": "DROITE"}
+
+
+def scroll_sequences(side: str) -> list[Sequence]:
+    """Protocole 6 : séquences de défilement pour une main (consignes selon le côté de
+    profil de cette main). Posture : index et majeur tendus, annulaire et auriculaire
+    replies, pouce replie ou sur le cote, LOIN de l'index et du majeur."""
+    profile = PROFILE_SIDE[side]
+    posture = "Index + majeur tendus, pouce LOIN."
+    return [
+        Sequence("defil_vertical", ("DEFILEMENT deux doigts :", posture,
+                                    "suis MONTE / DESCENDS."), cue="haut_bas"),
+        Sequence("defil_horizontal", ("DEFILEMENT deux doigts :", posture,
+                                      "suis GAUCHE / DROITE."), cue="gauche_droite"),
+        Sequence("defil_vertical_profil",
+                 (f"Main placee pour viser la {profile} :", posture, "MONTE / DESCENDS."),
+                 cue="haut_bas"),
+        Sequence("defil_horizontal_profil",
+                 (f"Main placee pour viser la {profile} :", posture, "GAUCHE / DROITE."),
+                 cue="gauche_droite"),
+        Sequence("defil_lent", ("Deux doigts, TRES LENTEMENT :", "suis la consigne",
+                                "(vertical puis horizontal)."), cue="lent"),
+        Sequence("debrayages", ("Deux doigts : MONTE, puis LACHE la", "posture et redescends,",
+                                "et recommence (debrayage)."), cue="debrayage"),
+        Sequence("ouverte_deux_doigts", ("Alterne DEUX DOIGTS (bouge) et", "MAIN OUVERTE (bouge)",
+                                         "a chaque consigne."), cue="ouverte_deux"),
+        Sequence("main_ouverte_rapide", ("Main OUVERTE : pointe et deplace-la", "VITE partout",
+                                         "(comme pour viser l'ecran).")),
+        Sequence("trois_doigts_glisser", ("GLISSER : pince pouce + index + majeur", "et deplace",
+                                          "la main, relache, recommence.")),
+        Sequence("poing", ("Poing ferme, pouce pose sur les doigts", "replies. Bouge le poing.")),
+        Sequence("main_repos_profil", (f"Main au repos, placee a {profile}", "(de profil),",
+                                       "SANS pincer. Bouge un peu.")),
+    ]
+
+
 def protocol_sequences(protocol: int, hands: list[str]) -> list[tuple[str | None, Sequence]]:
     """Séquences à enregistrer, dans l'ordre : (main ou None, séquence). Protocole 5 : les
     séquences v5 pour chaque main de `hands`, étiquettes suffixées par la main."""
+    if protocol == 6:
+        result = []
+        for side in hands:
+            for seq in scroll_sequences(side):
+                label = f"{seq.label}_{HAND_LABELS[side]}"
+                instructions = (f"[MAIN {HAND_NAMES[side]}]",) + seq.instructions
+                result.append((side, Sequence(label, instructions, seq.cue)))
+        return result
     if protocol != 5:
         result = []
         for seq in SEQUENCES:
@@ -323,6 +374,9 @@ def draw_overlay(image, hand, features, sequence, number, total, t_ms, duration_
         cv2.rectangle(image, (0, h - 8), (int(w * t_ms / duration_ms), h), (0, 0, 255), -1)
         if sequence.cue == "pince" and t_ms % 1000 < METRONOME_FLASH_MS:
             put_text(image, "PINCE !", (w // 2 - 90, h // 2), 1.6, (0, 255, 255), 4)
+        elif sequence.cue in SCROLL_CUES:
+            put_text(image, scroll_cue(sequence.cue, t_ms).text, (w // 2 - 200, h // 2), 1.1,
+                     (0, 255, 255), 3)
         elif sequence.cue == "va_et_vient":
             if t_ms % VA_ET_VIENT_PERIOD_MS < VA_ET_VIENT_PERIOD_MS // 2:
                 put_text(image, "<- ALLER (gauche)", (w // 2 - 170, h // 2), 1.1,
@@ -430,11 +484,12 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=None)
     parser.add_argument("--height", type=int, default=None)
     parser.add_argument("--config", type=Path, default=None)
-    parser.add_argument("--protocol", type=int, choices=[4, 5], default=PROTOCOL_VERSION,
-                        help="4 = pincement pouce-index (défaut) ; 5 = trois pincements, "
-                             "main droite puis main gauche")
+    parser.add_argument("--protocol", type=int, choices=[4, 5, 6], default=PROTOCOL_VERSION,
+                        help="4 = pincement pouce-index (défaut) ; 5 = trois pincements ; "
+                             "6 = défilement à deux doigts (5 et 6 : main droite puis "
+                             "main gauche)")
     parser.add_argument("--hands", default="right,left",
-                        help="protocole 5 : mains enregistrées, dans l'ordre (right,left ; "
+                        help="protocoles 5 et 6 : mains enregistrées, dans l'ordre (right,left ; "
                              "right ; left)")
     args = parser.parse_args()
     hands = []
@@ -460,7 +515,8 @@ def main() -> None:
         )
     cv2.destroyAllWindows()
     done = len(metadata["dataset"]["completed"])
-    script = "analyse_vocabulaire.py" if args.protocol == 5 else "analyse_gestures.py"
+    scripts = {5: "analyse_vocabulaire.py", 6: "analyse_defilement.py"}
+    script = scripts.get(args.protocol, "analyse_gestures.py")
     print(f"{done}/{len(plan)} séquences enregistrées. Analyse : "
           f"python scripts/{script} {csv_path.relative_to(PROJECT_ROOT)}")
 
@@ -480,7 +536,7 @@ def record_session(*, cam, tracker, cfg, plan, participant: str, protocol: int,
     metadata["dataset"] = {
         "participant": participant,
         "protocol_version": protocol,
-        "hands": hands if protocol == 5 else ["right"],
+        "hands": hands if protocol in (5, 6) else ["right"],
         "seconds": seconds,
         "countdown_s": countdown_s,
         "metronome": "un PINCE ! par seconde dans les séquences à métronome ; un "

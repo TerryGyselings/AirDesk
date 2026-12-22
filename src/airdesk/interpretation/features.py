@@ -76,6 +76,10 @@ class HandFeatures:
     # (médiane 0,13-0,17 en visant la gauche) sans le toucher : voir docs/journal.md.
     pinch_middle: float = 1.0
     pinch_middle_3d: float = 1.0
+    # Écart bout de l'index -> bout du majeur / taille de main (même calcul que pinch_ratio).
+    # Défilement à deux doigts : index et majeur collés ou légèrement écartés (pas un V).
+    # Valeur par défaut 0,3 (doigts proches) pour les descripteurs construits à la main.
+    index_middle_gap: float = 0.3
 
 
 def distance_2d(a: Point, b: Point) -> float:
@@ -287,6 +291,7 @@ def compute_features(
 
     pinch_ratio = distance_2d(landmarks[THUMB_TIP], landmarks[INDEX_TIP]) / hand_size
     pinch_middle = distance_2d(landmarks[THUMB_TIP], landmarks[MIDDLE_TIP]) / hand_size
+    index_middle_gap = distance_2d(landmarks[INDEX_TIP], landmarks[MIDDLE_TIP]) / hand_size
 
     extended = 0
     for i in range(len(FINGERS)):
@@ -316,4 +321,5 @@ def compute_features(
         pinch_ratio_3d=pinch_ratio_3d(homogeneous),
         pinch_middle=pinch_middle,
         pinch_middle_3d=pinch_ratio_3d(homogeneous, MIDDLE_TIP),
+        index_middle_gap=index_middle_gap,
     )

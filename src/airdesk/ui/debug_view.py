@@ -26,7 +26,9 @@ STATE_COLORS = {
     State.DECIDING: (0, 255, 255),
     State.HOLDING: (0, 200, 255),
     State.DRAGGING: (255, 120, 0),
+    State.SCROLLING: (255, 0, 200),
 }
+AXIS_NAMES = {"v": "vertical", "h": "horizontal"}
 RING_COLOR = (0, 200, 255)  # anneau d'appui long (double-clic)
 RING_RADIUS = 28
 LABEL_COLOR = (255, 255, 255)
@@ -87,6 +89,8 @@ def draw_debug(
     contact_point: tuple[float, float] | None = None,
     pilot_side: str | None = None,
     dominant_side: str = "right",
+    scroll_axis: str = "",
+    scroll_point: tuple[float, float] | None = None,
 ) -> np.ndarray:
     """`hands` : toutes les mains détectées ; `selected` : indice de la main pilote ;
     `support` : indice de la main d'appoint (sans effet pour l'instant).
@@ -96,6 +100,9 @@ def draw_debug(
     affiché en grand. `hold_progress` (0 à 1) : anneau qui se remplit pendant le maintien du
     pincement pouce-index, autour de `contact_point` (fractions de l'image) ; plein = le
     double-clic est parti. `pilot_side` / `dominant_side` : quelle main pilote.
+    `scroll_axis` : axe verrouillé du défilement ("v", "h", "" = pas encore choisi).
+    `scroll_point` : point suivi du défilement, en fractions de l'image (dessiné pendant le
+    défilement).
     """
     h, w = image.shape[:2]
     color = STATE_COLORS[state]
@@ -133,6 +140,11 @@ def draw_debug(
             lines.append(f"main {SIDE_NAMES.get(pilot_side, pilot_side)} (dominante absente)")
     if state == State.IDLE:
         lines.append("Main ouverte dans le cadre pour activer")
+    if state == State.SCROLLING:
+        lines.append("defilement - " + AXIS_NAMES.get(scroll_axis, "(axe a choisir)"))
+        if scroll_point is not None:
+            center = (int(scroll_point[0] * w), int(scroll_point[1] * h))
+            cv2.circle(image, center, 10, STATE_COLORS[State.SCROLLING], 3)
 
     if contact_point is not None and hold_progress > 0:
         draw_hold_ring(image, contact_point, hold_progress)

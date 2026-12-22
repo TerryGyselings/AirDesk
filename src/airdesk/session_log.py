@@ -50,6 +50,7 @@ HAND_COLUMNS = [
     "pinch_ratio_3d",  # distance pouce-index en 3D / taille de main 3D
     "pinch_middle",  # distance pouce-majeur / taille de main (clic droit, trois doigts)
     "pinch_middle_3d",  # idem en 3D
+    "index_middle_gap",  # écart bout de l'index -> bout du majeur / taille de main
 ]
 
 COLUMNS = (
@@ -90,6 +91,11 @@ COLUMNS = (
         "ambiguous",  # 1 si la décision a dû attendre (cas ambigu)
         "pilot_side",  # main qui pilote : right / left (côté de l'utilisateur)
         "takeover",  # 1 : la main dominante vient de reprendre le contrôle
+        # --- Défilement à deux doigts (2026-12-22) ---
+        "scroll_posture",  # "oui", ou la raison du refus de la posture (vide sans main)
+        "scroll_dx",  # crans émis à cette image (x > 0 = droite)
+        "scroll_dy",  # crans émis à cette image (y > 0 = haut)
+        "scroll_axis",  # axe verrouillé : v, h, ou vide
     ]
 )
 
@@ -174,6 +180,7 @@ def hand_columns(features) -> list:
     row.append(f"{features.pinch_ratio_3d:.4f}")
     row.append(f"{features.pinch_middle:.4f}")
     row.append(f"{features.pinch_middle_3d:.4f}")
+    row.append(f"{features.index_middle_gap:.4f}")
     return row
 
 
@@ -239,6 +246,10 @@ class SessionLog:
         ambiguous: bool = False,
         pilot_side: str | None = None,
         takeover: bool = False,
+        scroll_posture: str = "",
+        scroll_dx: float = 0.0,
+        scroll_dy: float = 0.0,
+        scroll_axis: str = "",
     ) -> None:
         """Une ligne par image. `features` vaut None quand aucune main n'est visible.
 
@@ -274,6 +285,10 @@ class SessionLog:
         row.append(1 if ambiguous else "")
         row.append(pilot_side or "")
         row.append(1 if takeover else "")
+        row.append(scroll_posture)
+        row.append(f"{scroll_dx:.3f}" if scroll_dx else "")
+        row.append(f"{scroll_dy:.3f}" if scroll_dy else "")
+        row.append(scroll_axis)
         self._writer.writerow(row)
 
     def __exit__(self, *exc) -> None:

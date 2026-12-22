@@ -48,6 +48,11 @@ class Row:
     ambiguous: bool = False  # la décision a attendu (cas ambigu)
     pilot_side: str = ""  # main qui pilote (right / left)
     takeover: bool = False  # la main dominante vient de reprendre le contrôle
+    # Défilement à deux doigts (logs à partir du 2026-12-22, branche defilement-deux-doigts) :
+    scroll_posture: str = ""  # "oui" ou raison du refus
+    scroll_dx: float = 0.0  # crans émis à cette image
+    scroll_dy: float = 0.0
+    scroll_axis: str = ""  # v, h ou vide
 
 
 def optional_float(record: dict, name: str) -> float | None:
@@ -104,6 +109,10 @@ def read_log(path: Path) -> list[Row]:
                     ambiguous=record.get("ambiguous") == "1",
                     pilot_side=record.get("pilot_side") or "",
                     takeover=record.get("takeover") == "1",
+                    scroll_posture=record.get("scroll_posture") or "",
+                    scroll_dx=optional_float(record, "scroll_dx") or 0.0,
+                    scroll_dy=optional_float(record, "scroll_dy") or 0.0,
+                    scroll_axis=record.get("scroll_axis") or "",
                 )
             )
     return rows
@@ -972,3 +981,48 @@ def long_press_tradeoff(durations: list[int], thresholds: tuple[int, ...]) -> li
                 count += 1
         result.append((threshold, count))
     return result
+
+
+# --- Défilement à deux doigts ------------------------------------------------------------------
+
+STATE_SCROLLING = "defilement"
+
+
+@dataclass
+class ScrollEpisode:
+    """Un passage dans l'état « défilement »."""
+
+    start_ms: int
+    end_ms: int
+    axis: str  # dernier axe verrouillé (v, h, ou vide si aucun cran)
+    notches_x: float  # crans cumulés (signés)
+    notches_y: float
+    first_notch_ms: int | None  # délai entrée -> premier cran émis (None : aucun cran)
+
+    @property
+    def duration_ms(self) -> int:
+        return self.end_ms - self.start_ms
+
+
+def scroll_episodes(rows: list[Row]) -> list[ScrollEpisode]:
+    """Découpe les épisodes de défilement (colonne state = « defilement »)."""
+    episodes: list[ScrollEpisode] = []
+    current = None
+    for row in rows:
+        if row.state == STATE_SCROLLING:
+            if current is None:
+                current = ScrollEpisode(row.timestamp_ms, row.timestamp_ms, "", 0.0, 0.0, None)
+            current.end_ms = row.timestamp_ms
+            if row.scroll_axis:
+                current.axis = row.scroll_axis
+            if row.scroll_dx or row.scroll_dy:
+                current.notches_x += row.scroll_dx
+                current.notches_y += row.scroll_dy
+                if current.first_notch_ms is None:
+                    current.first_notch_ms = row.timestamp_ms - current.start_ms
+        elif current is not None:
+            episodes.append(current)
+            current = None
+    if current is not None:
+        episodes.append(current)
+    return episodes

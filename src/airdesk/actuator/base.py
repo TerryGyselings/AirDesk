@@ -12,6 +12,7 @@ from airdesk.interpretation.state_machine import (
     Press,
     PressAt,
     Release,
+    Scroll,
 )
 
 # Libellés du mode simulation.
@@ -30,13 +31,20 @@ class Actuator:
       après un MoveTo vers la main : le curseur fait un aller-retour instantané.
     - Début de glisser (PressAt) : curseur au point du contact, puis bouton enfoncé ; les
       MoveTo suivants déplacent le curseur bouton enfoncé (c'est le glisser).
+    - Défilement (Scroll, en crans réels) : un ACCUMULATEUR garde les fractions, et l'on
+      envoie des unités entières de molette. `wheel_resolution` = unités par cran : 120 pour
+      la molette haute résolution de Windows (WHEEL_DELTA), 1 pour des crans entiers.
     """
+
+    wheel_resolution = 1  # unités de molette par cran (voir wheel)
 
     def __init__(self, pixels_per_frame_width: float, screen: ScreenRect | None = None):
         self.gain = pixels_per_frame_width
         self.screen = screen
         self._rest_x = 0.0  # fractions de pixel accumulées, pour ne pas les perdre
         self._rest_y = 0.0
+        self._wheel_rest_x = 0.0  # fractions d'unité de molette accumulées
+        self._wheel_rest_y = 0.0
 
     def to_pixels(self, u: float, v: float) -> tuple[int, int]:
         if self.screen is None:
@@ -68,6 +76,26 @@ class Actuator:
         elif isinstance(event, PressAt):
             x, y = self.to_pixels(event.u, event.v)
             self.press_at(x, y)
+        elif isinstance(event, Scroll):
+            self.scroll(event.dx, event.dy)
+
+    def scroll(self, dx_notches: float, dy_notches: float) -> None:
+        """Crans réels -> unités entières de molette, avec accumulateur : 0,3 + 0,3 + 0,3 +
+        0,3 cran font 1 cran entier (en crans) ou 36 + 36 + 36 + 36 unités (à 120 par cran),
+        sans rien perdre."""
+        fx = dx_notches * self.wheel_resolution + self._wheel_rest_x
+        fy = dy_notches * self.wheel_resolution + self._wheel_rest_y
+        ux = whole_units(fx)
+        uy = whole_units(fy)
+        self._wheel_rest_x = fx - ux
+        self._wheel_rest_y = fy - uy
+        if ux != 0 or uy != 0:
+            self.wheel(ux, uy)
+
+    def reset_scroll(self) -> None:
+        """Oublie les fractions accumulées (fin d'un défilement)."""
+        self._wheel_rest_x = 0.0
+        self._wheel_rest_y = 0.0
 
     def click_at(self, x_px: int, y_px: int, button: str = "left", count: int = 1) -> None:
         """Clic complet au point épinglé : on y place le curseur, puis on clique."""
@@ -94,6 +122,20 @@ class Actuator:
 
     def release(self, button: str = "left") -> None:
         raise NotImplementedError
+
+    def wheel(self, units_x: int, units_y: int) -> None:
+        """Molette : `units_x` / `units_y` en unités de `wheel_resolution` (y > 0 = haut,
+        x > 0 = droite)."""
+        raise NotImplementedError
+
+
+def whole_units(value: float) -> int:
+    """Partie entière vers zéro (le reste garde le signe), avec une tolérance pour les
+    erreurs d'arrondi des nombres à virgule : 10 x 0,3 vaut 2,9999999... en machine, et
+    doit donner 3 crans, pas 2."""
+    if value >= 0:
+        return int(value + 1e-9)
+    return int(value - 1e-9)
 
 
 def describe_click(button: str, count: int) -> str:
@@ -129,3 +171,14 @@ class DryRunActuator(Actuator):
 
     def press_at(self, x_px: int, y_px: int) -> None:
         print(f"[simulation] bouton gauche enfoncé en ({x_px}, {y_px}) : début du glisser")
+
+    def wheel(self, units_x: int, units_y: int) -> None:
+        # Simulation en crans entiers (wheel_resolution = 1) : une ligne par cran cumulé.
+        if units_y != 0:
+            direction = "haut" if units_y > 0 else "bas"
+            print(f"[simulation] défilement vertical : {abs(units_y)} cran(s) vers le "
+                  f"{direction}")
+        if units_x != 0:
+            direction = "la droite" if units_x > 0 else "la gauche"
+            print(f"[simulation] défilement horizontal : {abs(units_x)} cran(s) vers "
+                  f"{direction}")

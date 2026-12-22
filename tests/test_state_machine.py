@@ -19,6 +19,7 @@ from airdesk.config import (
     FingersConfig,
     PinchConfig,
     PointerConfig,
+    ScrollConfig,
     ZoneConfig,
     load_config,
 )
@@ -38,6 +39,7 @@ from airdesk.interpretation.state_machine import (
     Press,
     PressAt,
     Release,
+    Scroll,
     State,
 )
 
@@ -933,3 +935,194 @@ def test_no_second_tap_candidate_after_a_drag():
     # fermeture). Depuis drag_release_grace_ms, la fin du glisser demande 150 ms d'ouverture :
     # le contact suivant montre alors une vraie fermeture, et il est accepté normalement.
     assert not re_pinch_after(m, t + 700, P)
+
+
+# --- Défilement à deux doigts ---------------------------------------------------------------
+
+TWO = features(pinch_ratio=0.9, pinch_middle=0.9, extensions=(1.1, 1.1, 0.3, 0.3))
+
+
+def scroll_machine(pointer=ABSOLUTE, **scroll_args):
+    return GestureStateMachine(ENGAGEMENT, PinchConfig(), None, pointer,
+                               scroll=ScrollConfig(**scroll_args))
+
+
+def enter_scroll(m, t, position=P):
+    """Posture deux doigts tenue jusqu'à l'entrée en défilement ; renvoie l'instant suivant."""
+    for _ in range(ScrollConfig().enter_frames):
+        m.update(t, TWO, position)
+        t += 33
+    assert m.state == State.SCROLLING
+    return t
+
+
+def test_scroll_starts_after_enter_frames_of_stable_posture():
+    m = scroll_machine()
+    t = activate(m)
+    for _ in range(4):
+        m.update(t, TWO, P)
+        t += 33
+        assert m.state == State.ACTIVE
+    assert m.update(t, TWO, P) == []  # 5e image : entrée, le curseur se fige
+    assert m.state == State.SCROLLING
+    assert m.scroll_posture == "oui"
+
+
+def test_cursor_is_frozen_while_the_content_follows_the_hand():
+    m = scroll_machine()
+    t = enter_scroll(m, activate(m))
+    scrolls = []
+    for i in range(1, 15):  # la main monte de 0,01 par image (0,05 taille de main)
+        events = m.update(t, TWO, (0.5, 0.5 - 0.01 * i))
+        t += 33
+        assert only(events, MoveTo) == []  # curseur figé
+        scrolls += only(events, Scroll)
+    assert m.scroll_axis == "v"
+    total_dy = 0.0
+    for s in scrolls:
+        assert s.dx == 0.0
+        total_dy += s.dy
+    assert total_dy < 0  # sens naturel : main qui monte, contenu qui monte
+
+
+def test_no_scroll_during_a_pinch_and_only_from_active():
+    """Pincement pouce-index tenu, puis posture deux doigts : il faut revenir en ACTIF puis
+    tenir la posture enter_frames images, jamais de défilement pendant le pincement."""
+    m = scroll_machine()
+    t = activate(m)
+    t, events = run(m, t, [PINCH] * 6)
+    assert m.state == State.HOLDING
+    assert only(events, Scroll) == []
+    t, _ = run(m, t, [TWO])  # le pouce s'ouvre : fin du pincement (image non comptée)
+    assert m.state == State.ACTIVE
+    t, _ = run(m, t, [TWO] * 4)
+    assert m.state == State.ACTIVE  # 4 images de posture en ACTIF seulement
+    run(m, t, [TWO])
+    assert m.state == State.SCROLLING
+
+
+def test_no_scroll_during_a_drag():
+    m = scroll_machine()
+    t = activate(m)
+    t, _ = run(m, t, [THREE, THREE])
+    assert m.state == State.DRAGGING
+    _, events = run(m, t, [features(pinch_ratio=0.1, pinch_middle=0.05,
+                                    extensions=(1.1, 1.1, 0.3, 0.3))] * 10)
+    assert only(events, Scroll) == []
+    assert m.state == State.DRAGGING
+
+
+def test_leaving_the_posture_exits_after_the_grace():
+    m = scroll_machine(exit_grace_ms=150)
+    t = enter_scroll(m, activate(m))
+    t, _ = run(m, t, [OPEN] * 4)  # 99 ms hors posture
+    assert m.state == State.SCROLLING
+    run(m, t + 30, [OPEN])  # 150 ms
+    assert m.state == State.ACTIVE
+
+
+def test_a_short_posture_glitch_does_not_exit_nor_jump():
+    """Deux images hors posture au milieu d'un défilement : on reste, et la reprise repart
+    d'un nouvel ancrage (aucun cran pour le mouvement fait pendant le trou)."""
+    m = scroll_machine()
+    t = enter_scroll(m, activate(m))
+    m.update(t, OPEN, (0.5, 0.3))
+    m.update(t + 33, OPEN, (0.5, 0.2))  # la main a bougé de 0,3 pendant le trou
+    events = m.update(t + 66, TWO, (0.5, 0.2))
+    assert m.state == State.SCROLLING
+    assert only(events, Scroll) == []
+
+
+def test_thumb_contact_exits_the_scroll_at_once_and_clicks_normally():
+    m = scroll_machine()
+    t = enter_scroll(m, activate(m))
+    m.update(t, PINCH, P)  # le pouce touche l'index : sortie immédiate
+    assert m.state == State.ACTIVE
+    _, events = run(m, t + 33, [PINCH, PINCH])
+    assert len(only(events, ClickAt)) == 1
+
+
+def test_cursor_gap_is_absorbed_by_the_hand_movement_after_the_scroll():
+    """Défilement en montant (main de 0,5 à 0,3, curseur figé à 0,5), sortie : pas de saut ;
+    main immobile, curseur immobile ; main qui redescend vers le curseur : le curseur la suit
+    moins vite, dans le même sens, jusqu'à la rejoindre. Écart de 1/3 d'écran, résorbé de
+    0,5 x le mouvement de la main : il faut 2/3 d'écran de mouvement (0,40 d'image)."""
+    m = scroll_machine(exit_grace_ms=0)
+    t = enter_scroll(m, activate(m))
+    frozen = pin(P)
+    for i in range(1, 11):
+        m.update(t, TWO, (0.5, 0.5 - 0.02 * i))
+        t += 33
+    hand = (0.5, 0.3)
+    assert only(m.update(t, OPEN, hand), MoveTo) == []  # sortie : aucun saut
+    assert m.state == State.ACTIVE
+    t += 33
+    assert m.update(t, OPEN, hand) == []  # main immobile : curseur immobile
+    previous = frozen
+    for i in range(1, 46):
+        t += 33
+        events = m.update(t, OPEN, (0.5, 0.3 + 0.01 * i))  # la main redescend jusqu'à 0,75
+        moves = only(events, MoveTo)
+        if moves:
+            assert moves[-1].v >= previous[1]  # jamais à l'opposé de la main
+            previous = (moves[-1].u, moves[-1].v)
+    assert previous[1] == pytest.approx(pin((0.5, 0.75))[1], abs=1e-6)  # rejointe
+
+
+def test_jump_mode_puts_the_cursor_on_the_hand_at_once():
+    m = scroll_machine(exit_grace_ms=0, exit_cursor="jump")
+    t = enter_scroll(m, activate(m))
+    for i in range(1, 11):
+        m.update(t, TWO, (0.5, 0.5 - 0.02 * i))
+        t += 33
+    assert only(m.update(t, OPEN, (0.5, 0.3)), MoveTo) == [MoveTo(*pin((0.5, 0.3)))]
+
+
+def test_pinned_click_after_a_scroll_lands_on_the_displayed_cursor():
+    """Écart non résorbé : le clic part de la position AFFICHÉE du curseur (main + écart),
+    pas de la main seule."""
+    m = scroll_machine(exit_grace_ms=0)
+    t = enter_scroll(m, activate(m))
+    for i in range(1, 11):
+        m.update(t, TWO, (0.5, 0.5 - 0.02 * i))
+        t += 33
+    hand = (0.5, 0.3)
+    t, _ = run(m, t, [OPEN, OPEN], position=hand)
+    _, events = run(m, t, [PINCH, PINCH], position=hand)
+    displayed = pin(P)  # le curseur est resté au point figé
+    assert only(events, ClickAt) == [ClickAt(displayed[0], displayed[1], "left", 1)]
+
+
+def test_gap_is_reset_when_going_idle():
+    m = scroll_machine(exit_grace_ms=0)
+    t = enter_scroll(m, activate(m))
+    for i in range(1, 11):
+        m.update(t, TWO, (0.5, 0.5 - 0.02 * i))
+        t += 33
+    m.update(t, OPEN, (0.5, 0.3))
+    m.update(t + 1100, None, None)  # main perdue : veille
+    assert m.state == State.IDLE
+    t += 1200
+    for i in range(12):
+        m.update(t + 33 * i, OPEN, (0.5, 0.3))
+    events = m.update(t + 33 * 12, OPEN, (0.5, 0.31))
+    assert only(events, MoveTo) == [MoveTo(*pin((0.5, 0.31)))]  # plus d'écart
+
+
+def test_relative_pointing_scrolls_without_moving_nor_jumping():
+    m = scroll_machine(pointer=RELATIVE, exit_grace_ms=0)
+    t = enter_scroll(m, activate(m))
+    events = []
+    for i in range(1, 11):
+        events += m.update(t, TWO, (0.5, 0.5 - 0.02 * i))
+        t += 33
+    assert only(events, Move) == []
+    assert only(events, Scroll) != []
+    assert only(m.update(t, OPEN, (0.5, 0.3)), Move) == []  # sortie : pas de saut relatif
+
+
+def test_scroll_can_be_disabled():
+    m = scroll_machine(enabled=False)
+    t = activate(m)
+    run(m, t, [TWO] * 10)
+    assert m.state == State.ACTIVE

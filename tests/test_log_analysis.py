@@ -202,6 +202,7 @@ class FakeFeatures:
     pinch_ratio_3d: float = 0.8
     pinch_middle: float = 0.9
     pinch_middle_3d: float = 0.95
+    index_middle_gap: float = 0.25
 
 
 def test_event_names():

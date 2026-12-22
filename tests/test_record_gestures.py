@@ -18,6 +18,7 @@ from airdesk.capture.camera import Frame
 from airdesk.config import load_config
 from airdesk.gesture_analysis import read_dataset
 from airdesk.perception.hand_tracker import Hand
+from airdesk.scroll_analysis import read_scroll_dataset, replay_all
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import record_gestures  # noqa: E402
@@ -143,3 +144,35 @@ def test_the_recorded_file_can_be_analysed(session):
 def test_run_phase_refuses_positional_arguments():
     with pytest.raises(TypeError):
         record_gestures.run_phase(iter([]), FakeTracker(), None, 1.0, None, 1, 1, 100, None)
+
+
+# --- Protocole 6 : défilement à deux doigts --------------------------------------------------
+
+
+def test_protocol_6_records_every_sequence_and_can_be_analysed(tmp_path):
+    plan = record_gestures.protocol_sequences(6, ["right", "left"])
+    assert len(plan) == 22  # 11 séquences par main
+    csv_path, metadata = record_gestures.record_session(
+        cam=FakeCamera(), tracker=FakeTracker(), cfg=load_config(local_path=None), plan=plan,
+        participant="P99", protocol=6, hands=["right", "left"], seconds=0.1,
+        countdown_s=0.05, dataset_dir=tmp_path, pause_ms=50,
+        display=lambda image: False, now=datetime(2026, 12, 22, 17, 0, 0),
+    )
+    with open(csv_path, encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    header = rows[0]
+    assert "index_middle_gap" in header
+    for row in rows[1:]:
+        assert len(row) == len(header)
+    assert len(metadata["dataset"]["completed"]) == 22
+    assert metadata["dataset"]["protocol_version"] == 6
+    labels = set()
+    for row in rows[1:]:
+        labels.add(row[0])
+    assert "defil_vertical_profil_main_gauche" in labels
+    assert "main_repos_profil_main_droite" in labels
+    samples = read_scroll_dataset(csv_path)
+    replays = replay_all(samples, load_config(local_path=None).pinch,
+                         load_config(local_path=None).fingers,
+                         load_config(local_path=None).scroll)
+    assert len(replays) == 22

@@ -181,3 +181,34 @@ def test_project_long_press_is_shorter_than_the_held_pinches():
     """Log 2026-12-22_16-07-43 : clics brefs jusqu'à 250 ms, pincements tenus de 1 000 ms ou
     plus : long_press_ms entre les deux."""
     assert 250 < load_config(local_path=None).pinch.long_press_ms < 1000
+
+
+# --- Défilement (section scroll) ----------------------------------------------------------------
+
+
+def test_scroll_section_is_read_and_merged(tmp_path):
+    main = write_yaml(tmp_path / "gestures.yaml", {"scroll": {"gain": 6.0, "natural": True}})
+    local = write_yaml(tmp_path / "local.yaml", {"scroll": {"natural": False}})
+    scroll = load_config(main, local_path=local).scroll
+    assert scroll.gain == 6.0
+    assert scroll.natural is False
+
+
+def test_project_scroll_settings_are_valid():
+    scroll = load_config(local_path=None).scroll
+    assert scroll.enabled
+    assert scroll.exit_cursor == "absorb"
+    assert scroll.dead_zone < scroll.axis_lock_distance
+
+
+@pytest.mark.parametrize("settings, message", [
+    ({"gain": -1}, "scroll.gain"),
+    ({"enter_frames": 0}, "enter_frames"),
+    ({"dead_zone": 0.2, "axis_lock_distance": 0.15}, "dead_zone"),
+    ({"exit_cursor": "glisse"}, "exit_cursor"),
+    ({"absorb_ratio": 1.5}, "absorb_ratio"),
+])
+def test_invalid_scroll_settings_are_rejected_in_french(tmp_path, settings, message):
+    main = write_yaml(tmp_path / "gestures.yaml", {"scroll": settings})
+    with pytest.raises(ValueError, match=message):
+        load_config(main, local_path=None)

@@ -13,6 +13,14 @@ donc rien ne doit se déclencher tant que l'utilisateur ne l'a pas clairement de
     GLISSER ──(pouce-index ouvert)──▶ ACTIF   + bouton relâché
     n'importe quel état ──(main perdue > lost_timeout_ms)──▶ VEILLE (+ relâché si glisser)
     n'importe quel état ──(main sous la zone > rest_ms)──▶ VEILLE   (+ relâché si glisser)
+    ACTIF ──(posture deux doigts stable enter_frames images)──▶ DÉFILEMENT
+    DÉFILEMENT ──(posture quittée exit_grace_ms, ou pouce au contact)──▶ ACTIF
+
+Défilement (2026-12-22, voir interpretation/scroll.py) : index et majeur tendus, pouce loin.
+Le contenu suit la main (Scroll, en crans de molette) ; le curseur est FIGÉ pendant le
+défilement (la molette agit sous le curseur). À la sortie, en pointage absolu, l'écart entre
+le curseur figé et la main se résorbe avec le mouvement de la main (scroll.exit_cursor
+"absorb"), ou le curseur rejoint la main tout de suite ("jump").
 
 Vocabulaire (2026-12-22) : le geste est reconnu par les doigts qui touchent le pouce, plus
 par la durée ni le déplacement. Le curseur n'est JAMAIS gelé : il suit la main à chaque
@@ -29,7 +37,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from airdesk.config import EngagementConfig, FingersConfig, PinchConfig, PointerConfig
+from airdesk.config import (
+    EngagementConfig,
+    FingersConfig,
+    PinchConfig,
+    PointerConfig,
+    ScrollConfig,
+)
 from airdesk.interpretation.features import HandFeatures
 from airdesk.interpretation.pinch_rules import (
     AMBIGUOUS,
@@ -49,6 +63,12 @@ from airdesk.interpretation.pinch_rules import (
     pinch_measure,
 )
 from airdesk.interpretation.pointing import below_zone, in_zone, zone_to_screen
+from airdesk.interpretation.scroll import (
+    ScrollTracker,
+    absorb_offset,
+    clamp_offset,
+    scroll_posture,
+)
 
 
 class State(Enum):
@@ -57,6 +77,7 @@ class State(Enum):
     DECIDING = "decision"  # contact vu, geste pas encore décidé
     HOLDING = "pincement"  # clic émis, doigts encore fermés
     DRAGGING = "glisser"
+    SCROLLING = "defilement"
 
 
 # Libellés des gestes reconnus (fenêtre de debug, colonne gesture du log).
@@ -119,7 +140,16 @@ class PressAt:
     v: float
 
 
-Event = Move | MoveTo | Click | ClickAt | Press | Release | PressAt
+@dataclass(frozen=True)
+class Scroll:
+    """Défilement, en crans de molette (fractions permises : molette haute résolution).
+    dy > 0 = molette vers le haut ; dx > 0 = défilement vers la droite."""
+
+    dx: float
+    dy: float
+
+
+Event = Move | MoveTo | Click | ClickAt | Press | Release | PressAt | Scroll
 
 
 class GestureStateMachine:
@@ -143,10 +173,14 @@ class GestureStateMachine:
         fingers: FingersConfig | None = None,
         pointer: PointerConfig | None = None,
         system_double_click_ms: float = 500,
+        scroll: ScrollConfig | None = None,
     ):
         """`system_double_click_ms` : délai de double-clic du SYSTÈME (GetDoubleClickTime
         sous Windows, 500 ms à défaut), lu une fois par app.py au démarrage. Il décide du
-        nombre de clics du double-clic par appui long (voir _update_long_press)."""
+        nombre de clics du double-clic par appui long (voir _update_long_press).
+        `scroll` : réglages du défilement à deux doigts (défaut : ScrollConfig())."""
+        if scroll is None:
+            scroll = ScrollConfig()
         if fingers is None:
             fingers = FingersConfig()
         if pointer is None:
@@ -161,7 +195,22 @@ class GestureStateMachine:
         self.pinch = pinch
         self.system_double_click_ms = system_double_click_ms
         self.pointer = pointer
+        self.scroll = scroll
         self.state = State.IDLE
+        # Défilement : images de posture d'affilée, suivi du point, début d'une sortie,
+        # écart curseur - main (fractions d'écran) et dernière position de la main à l'écran.
+        self._scroll_tracker = ScrollTracker(scroll)
+        self._posture_frames = 0
+        self._scroll_exit_ms: float | None = None
+        self._offset = (0.0, 0.0)
+        self._prev_hand_target: tuple[float, float] | None = None
+        self._contact_offset = (0.0, 0.0)  # écart au moment du contact (clics épinglés)
+        # Lus par l'interface et le log : posture (raison du refus ou "oui"), crans émis à
+        # cette image, axe verrouillé ("v", "h" ou "").
+        self.scroll_posture = ""
+        self.scroll_dx = 0.0
+        self.scroll_dy = 0.0
+        self.scroll_axis = ""
         index_thresholds = RuleThresholds(
             enter=pinch.enter,
             min_index_extension=pinch.min_index_extension,
@@ -275,12 +324,19 @@ class GestureStateMachine:
         features: HandFeatures | None,
         pointer: tuple[float, float] | None,
         wrist_speed: float | None = None,
+        scroll_point: tuple[float, float] | None = None,
+        scroll_size: float | None = None,
     ) -> list[Event]:
         """Fait avancer la machine d'une image. `features` et `pointer` valent None sans main.
 
         `wrist_speed` : vitesse du poignet (tailles de main / s), pour la condition facultative
-        `max_contact_speed` (None = inconnue, pas de refus)."""
+        `max_contact_speed` (None = inconnue, pas de refus).
+        `scroll_point` / `scroll_size` : point suivi pour le défilement (milieu des bouts de
+        l'index et du majeur, filtré) et taille de main, en unités homogènes. À défaut : le
+        point de pointage et features.hand_size."""
         events: list[Event] = []
+        self.scroll_dx = 0.0
+        self.scroll_dy = 0.0
         self.gesture_event = ""
         self.decision_ms = None
         self.ambiguous = False
@@ -337,7 +393,20 @@ class GestureStateMachine:
 
         # --- 1) Le geste ---
         index_value = pinch_measure(features, self.pinch.measure)
-        if self.state == State.ACTIVE:
+        if scroll_point is None:
+            scroll_point = pointer
+        if scroll_size is None:
+            scroll_size = features.hand_size
+        block = scroll_posture(features, self.closing_speed, self.scroll)
+        self.scroll_posture = block or "oui"
+        if self.state == State.SCROLLING:
+            if self._update_scrolling(t_ms, features, block, index_value, middle_value,
+                                      scroll_point, scroll_size, events):
+                return events  # curseur figé pendant le défilement
+            self._leave_scroll(pointer)
+        elif self.state == State.ACTIVE and self._scroll_entry(block, inside, scroll_point):
+            return events  # entrée en défilement : le curseur se fige ici
+        elif self.state == State.ACTIVE:
             self._update_active(t_ms, features, pointer, wrist_speed, inside, index_value,
                                 middle_value, events)
         elif self.state == State.DECIDING:
@@ -366,7 +435,80 @@ class GestureStateMachine:
         self._prev_pointer = None  # pas de saut relatif entre les deux mains
         self._below_since_ms = None
         self._arm_start_ms = None
+        self._posture_frames = 0
+        self._offset = (0.0, 0.0)  # nouvelle main : le curseur la rejoint
+        self._prev_hand_target = None
+        self.scroll_axis = ""
         return events
+
+    # --- Défilement ------------------------------------------------------------------------------
+
+    def _scroll_entry(self, block, inside, scroll_point) -> bool:
+        """ACTIF : posture deux doigts stable `enter_frames` images, dans la zone, aucun
+        pincement en cours -> DÉFILEMENT. Renvoie True à l'image d'entrée."""
+        if block is not None or not self.scroll.enabled or not inside \
+                or self._index_pinch.pinched or self._middle_pinch.pinched:
+            self._posture_frames = 0
+            return False
+        self._posture_frames += 1
+        if self._posture_frames < self.scroll.enter_frames:
+            return False
+        self.state = State.SCROLLING
+        self._posture_frames = 0
+        self._scroll_exit_ms = None
+        self._scroll_tracker.start(scroll_point)  # nouvel ancrage : aucun saut
+        self._offset = (0.0, 0.0)  # écart remis à zéro à chaque entrée
+        self.entry_block = "defilement"
+        return True
+
+    def _update_scrolling(self, t_ms, features, block, index_value, middle_value,
+                          scroll_point, scroll_size, events) -> bool:
+        """DÉFILEMENT : émet Scroll tant que la posture tient. Renvoie False quand on sort.
+
+        - pouce au contact de l'index ou du majeur : sortie IMMÉDIATE (le contact sera traité
+          normalement à l'image suivante, avec toutes ses règles) ;
+        - posture quittée : sortie après `exit_grace_ms` ; pendant ce délai rien n'est émis
+          (la main revient peut-être en arrière pour un débrayage), et si la posture revient,
+          on repart d'un nouvel ancrage, en gardant l'axe.
+        """
+        self.entry_block = "defilement"
+        if index_value < self.pinch.enter or middle_value < self.pinch.middle_enter:
+            return False
+        if block is not None:
+            if self._scroll_exit_ms is None:
+                self._scroll_exit_ms = t_ms
+            return t_ms - self._scroll_exit_ms < self.scroll.exit_grace_ms
+        if self._scroll_exit_ms is not None:
+            self._scroll_exit_ms = None
+            self._scroll_tracker.start(scroll_point, keep_axis=True)
+            return True
+        dx, dy = self._scroll_tracker.update(scroll_point, scroll_size)
+        self.scroll_axis = self._scroll_tracker.axis or ""
+        if dx != 0 or dy != 0:
+            events.append(Scroll(dx, dy))
+            self.scroll_dx = dx
+            self.scroll_dy = dy
+        return True
+
+    def _leave_scroll(self, pointer) -> None:
+        """Sortie du défilement : retour en ACTIF. En pointage absolu, l'écart entre le
+        curseur figé et la main est gardé (mode absorb) puis résorbé par _move_cursor."""
+        self.state = State.ACTIVE
+        self.scroll_axis = ""
+        self._posture_frames = 0
+        self._scroll_exit_ms = None
+        self._prev_pointer = pointer  # pointage relatif : pas de saut
+        self._index_pinch.reset_contact()
+        self._middle_pinch.reset()
+        if self.pointer.mode != "absolute" or self._last_target is None:
+            return
+        hand = zone_to_screen(pointer[0], pointer[1], self.pointer.zone)
+        self._prev_hand_target = hand
+        if self.scroll.exit_cursor == "jump":
+            self._offset = (0.0, 0.0)
+            return
+        offset = (self._last_target[0] - hand[0], self._last_target[1] - hand[1])
+        self._offset = clamp_offset(hand, offset)
 
     # --- États --------------------------------------------------------------------------------
 
@@ -396,6 +538,7 @@ class GestureStateMachine:
         self._contact_ms = t_ms
         self._contact_frames = 1
         self._anchor = pointer
+        self._contact_offset = self._offset
         self.contact_point = pointer
         self._waited = False
         self._double_done = False
@@ -523,7 +666,7 @@ class GestureStateMachine:
         if self.pointer.mode != "absolute":
             events.append(Click("right", 1))
             return
-        self._pin = zone_to_screen(self._anchor[0], self._anchor[1], self.pointer.zone)
+        self._pin = self._screen_point(self._anchor)
         events.append(ClickAt(self._pin[0], self._pin[1], "right", 1))
         self.pin_kind = "right"
 
@@ -537,7 +680,7 @@ class GestureStateMachine:
         if self.pointer.mode != "absolute":
             events.append(Press())
             return
-        self._pin = zone_to_screen(self._anchor[0], self._anchor[1], self.pointer.zone)
+        self._pin = self._screen_point(self._anchor)
         events.append(PressAt(self._pin[0], self._pin[1]))
         self.pin_kind = "press"
 
@@ -634,7 +777,7 @@ class GestureStateMachine:
         """Le curseur suit la main à chaque image. Après un événement épinglé (clic au point du
         contact), un MoveTo vers la main est forcé : le curseur revient aussitôt sur la main."""
         if self.pointer.mode == "absolute":
-            target = zone_to_screen(pointer[0], pointer[1], self.pointer.zone)
+            target = self._displayed_target(pointer)
             pinned = False
             for event in events:
                 if isinstance(event, (ClickAt, PressAt)):
@@ -649,6 +792,23 @@ class GestureStateMachine:
                 events.append(Move(dx, dy))
         self._prev_pointer = pointer
 
+    def _displayed_target(self, pointer) -> tuple[float, float]:
+        """Position du curseur à l'écran : la main, plus l'écart laissé par la sortie d'un
+        défilement (mode absorb), résorbé par le mouvement de la main et gardé dans l'écran."""
+        hand = zone_to_screen(pointer[0], pointer[1], self.pointer.zone)
+        if self._offset != (0.0, 0.0) and self._prev_hand_target is not None:
+            move = (hand[0] - self._prev_hand_target[0], hand[1] - self._prev_hand_target[1])
+            self._offset = absorb_offset(self._offset, move, self.scroll.absorb_ratio)
+            self._offset = clamp_offset(hand, self._offset)
+        self._prev_hand_target = hand
+        return (hand[0] + self._offset[0], hand[1] + self._offset[1])
+
+    def _screen_point(self, position) -> tuple[float, float]:
+        """Point de l'écran d'un clic épinglé : la position AFFICHÉE du curseur au contact
+        (main + écart), pas celle de la main seule."""
+        u, v = zone_to_screen(position[0], position[1], self.pointer.zone)
+        return (u + self._contact_offset[0], v + self._contact_offset[1])
+
     # --- Double-clic aimanté ---------------------------------------------------------------------
 
     def _pin_point(self, t_ms: float, features) -> tuple[float, float]:
@@ -660,7 +820,7 @@ class GestureStateMachine:
         la main se déplace de 1 à 21 px (logs du 2026-11-24 et du 2026-11-25). Le 2e clic est
         donc « aimanté » sur le 1er s'il arrive à moins de `double_click_ms` du clic précédent
         ET à moins de `double_click_snap` tailles de main de son point de contact."""
-        own = zone_to_screen(self._anchor[0], self._anchor[1], self.pointer.zone)
+        own = self._screen_point(self._anchor)
         self._snapped = False
         if self._last_click_ms is None or self.pinch.double_click_snap <= 0:
             return own
@@ -710,6 +870,10 @@ class GestureStateMachine:
         self._arm_start_ms = None
         self._reset_pinch()
         self._forget_click_series()  # une série de clics ne survit pas à la veille
+        self._offset = (0.0, 0.0)  # écart remis à zéro en veille
+        self._prev_hand_target = None
+        self._posture_frames = 0
+        self.scroll_axis = ""
 
     def _back_to_active(self) -> None:
         """Fin d'un pincement : retour en ACTIF. Le détecteur de l'index garde l'instant de

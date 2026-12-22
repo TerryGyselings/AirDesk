@@ -206,6 +206,52 @@ hand:
   two_hands_hold_ms: 1000
   search_after_lost_frames: 3
 
+scroll:
+  # Défilement à deux doigts, comme sur un pavé tactile (2026-12-22, voir
+  # interpretation/scroll.py). Distances en tailles de main. SEUILS PROVISOIRES, à régler
+  # avec le protocole v6 (record_gestures.py --protocol 6, analyse_defilement.py).
+  enabled: true
+  # Posture : index et majeur tendus. Main ouverte P5 1,07 ; trois doigts en pincement P5
+  # 0,62 (doigts courbés) ; poing médiane 0,25 (sessions v4 + v5).
+  min_finger_extension: 0.85
+  # Annulaire et auriculaire repliés (= fingers.folded_below). Trois doigts médiane 0,27 ;
+  # main ouverte P5 0,99.
+  max_folded_extension: 0.65
+  # Pouce LOIN de l'index ET du majeur. C'est la posture du glisser à trois doigts, pouce
+  # écarté : seul le pouce les distingue. Recouvrement : entre deux tapes à trois doigts, le
+  # pouce s'ouvre jusqu'à 0,77 (P95), d'où les deux conditions suivantes. Pouce replié en
+  # posture deux doigts : jamais mesuré (premier objectif de v6).
+  min_thumb_distance: 0.70
+  # Pouce qui se rapproche (vitesse de fermeture pouce-index, comme la règle F) : c'est un
+  # pincement qui commence, pas un défilement.
+  max_thumb_closing_speed: 0.4
+  # Écart des bouts de l'index et du majeur : large faute de mesure (refuse un V franc).
+  max_index_middle_gap: 0.6
+  # Images de posture stable avant d'entrer (≈ 165 ms à 30 i/s) : un pincement se ferme en
+  # 100 à 200 ms, et le passage main ouverte -> poing traverse la posture un instant.
+  enter_frames: 5
+  # Posture quittée pendant ce temps (ms) : sortie (cohérent avec drag_release_grace_ms).
+  # Sortie immédiate si le pouce touche l'index ou le majeur.
+  exit_grace_ms: 150
+  # Crans de molette par taille de main parcourue (≈ 18 lignes avec 3 lignes par cran sous
+  # Windows). À régler au ressenti.
+  gain: 6.0
+  # Sens naturel : le contenu suit la main (main qui monte -> contenu qui monte).
+  natural: true
+  # Axe (vertical / horizontal) verrouillé au-delà de ce déplacement, jusqu'à la sortie.
+  # Ordre de grandeur des mouvements involontaires pendant un clic (P01 : 20/24 sous 0,12).
+  # Descendre à 0,10 si le premier cran arrive trop tard (analyse_defilement.py le mesure).
+  axis_lock_distance: 0.15
+  # Bande morte (tremblement) : ≈ 12 px de main ; bruit du suivi filtré ≈ 0,003 par image.
+  # Elle ne supprime pas les mouvements lents (séquence defil_lent du protocole v6).
+  dead_zone: 0.02
+  # Curseur à la sortie (pointage absolu) : absorb = l'écart curseur figé - main se résorbe
+  # avec la composante du mouvement de la main sur l'axe curseur-main (absorb_ratio), sans
+  # retard : main immobile, curseur immobile ; jamais à l'opposé de la main ; la cible reste
+  # dans l'écran ; les clics partent de la position affichée. jump = saut direct.
+  exit_cursor: absorb
+  absorb_ratio: 0.5
+
 quality:
   # Garde-fou : une image est ignorée (comme « main absente ») si hand_size tombe sous
   # min_hand_size_ratio × la médiane des hand_size_window_ms dernières millisecondes

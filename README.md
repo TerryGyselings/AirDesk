@@ -25,6 +25,7 @@ Projet innovation-recherche — ESIR, Université de Rennes (2026-2027).
 | Deux pincements pouce-index rapides sur place | Double-clic aussi (aimanté sur le 1er clic) |
 | Pincement pouce-**majeur** | Clic droit, dès le contact |
 | Pincement pouce + index + majeur, puis déplacement | Glisser-déposer (bouton enfoncé au contact, relâché à l'ouverture) |
+| Index + majeur tendus, pouce loin, puis déplacement | Défilement vertical ou horizontal (comme un pavé tactile) |
 | Main hors du champ plus de 1 s | Retour en veille |
 
 Les seuils se règlent dans [`config/gestures.yaml`](config/gestures.yaml).
@@ -229,6 +230,25 @@ pincement avec un histogramme texte
 et la position de `click_max_ms`. Les durées sont calculées à partir de `pinch_ratio` et des
 seuils `enter`/`exit` lus dans le `.json` du log, et non à partir des états de la machine,
 qui dépendent justement de `click_max_ms`.
+
+## Défilement à deux doigts (en cours de réglage)
+
+Posture : **index et majeur tendus** (collés ou légèrement écartés), annulaire et
+auriculaire repliés, **pouce replié ou sur le côté, loin des deux doigts**. Le contenu suit
+la main (sens naturel, `scroll.natural`) ; l'axe (vertical ou horizontal) est choisi au
+premier mouvement net (`axis_lock_distance`) et gardé jusqu'à la sortie. On entre depuis
+l'état actif après `enter_frames` images de posture stable ; on sort en quittant la posture
+(`exit_grace_ms`) ou dès que le pouce touche l'index ou le majeur. Débrayage : quitter la
+posture, revenir, reprendre (sans saut). Le curseur est **figé** pendant le défilement ; à
+la sortie, l'écart avec la main se résorbe avec le mouvement de la main
+(`exit_cursor: absorb`, sans retard) ou le curseur la rejoint tout de suite (`jump`).
+Sous Windows, molette haute résolution (`SendInput`, fractions de cran) ; ailleurs, pynput
+par crans. Les seuils de `scroll:` sont **provisoires** : protocole v6.
+
+```bash
+python scripts/record_gestures.py --participant P01 --protocol 6     # ~5 min, guidé
+python scripts/analyse_defilement.py data/datasets/AAAA-MM-JJ_HH-MM-SS.csv
+```
 
 ## Protocole v5 : les trois pincements (main droite et main gauche)
 

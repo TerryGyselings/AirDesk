@@ -20,7 +20,14 @@ from airdesk.actuator.system import resolve_double_click_ms
 from airdesk.capture import Camera
 from airdesk.config import apply_cli_overrides, apply_hand_override, load_config
 from airdesk.interpretation import GestureStateMachine, State, compute_features
-from airdesk.interpretation.features import MIDDLE_MCP, WRIST, distance_2d, wrist_speed
+from airdesk.interpretation.features import (
+    INDEX_TIP,
+    MIDDLE_MCP,
+    MIDDLE_TIP,
+    WRIST,
+    distance_2d,
+    wrist_speed,
+)
 from airdesk.interpretation.hand_selection import (
     HandCandidate,
     HandSelector,
@@ -87,6 +94,14 @@ def long_press_message(long_press_ms: float, system_double_click_ms: float) -> s
 SIDE_NAMES = {"right": "droite", "left": "gauche", "any": "n'importe laquelle"}
 
 
+def scroll_point_raw(hand, aspect: float) -> tuple[float, float]:
+    """Point suivi pour le défilement : milieu des bouts de l'index et du majeur, en unités
+    homogènes (x multiplié par l'aspect, comme y), avant filtrage."""
+    ix, iy, _ = hand.landmarks[INDEX_TIP]
+    mx, my, _ = hand.landmarks[MIDDLE_TIP]
+    return ((ix + mx) / 2 * aspect, (iy + my) / 2)
+
+
 def run(
     camera_index: int | None = None,
     config_path: Path | None = None,
@@ -129,10 +144,13 @@ def run(
               f"{cfg.pinch.double_click_snap:g} taille de main")
     print(long_press_message(cfg.pinch.long_press_ms, system_double_click_ms))
     machine = GestureStateMachine(cfg.engagement, cfg.pinch, cfg.fingers, cfg.pointer,
-                                  system_double_click_ms)
+                                  system_double_click_ms, cfg.scroll)
     selector = HandSelector(cfg.hand.preferred, cfg.hand.max_jump, cfg.engagement.hold_ms)
     filter_cfg = cfg.filter.for_mode(cfg.pointer.mode)
     pointer_filter = PointFilter(filter_cfg.min_cutoff, filter_cfg.beta, filter_cfg.d_cutoff)
+    # Second filtre 1€, mêmes réglages : point suivi du défilement (bouts index + majeur).
+    scroll_filter = PointFilter(filter_cfg.min_cutoff, filter_cfg.beta, filter_cfg.d_cutoff)
+    was_scrolling = False
 
     fps = 0.0
     last_frame_time = time.perf_counter()
@@ -209,6 +227,7 @@ def run(
                     # Changement de main : le filtre et la vitesse ne doivent pas mélanger
                     # les positions des deux mains.
                     pointer_filter.reset()
+                    scroll_filter.reset()
                     previous_hand = None
                 pilot_side = side
                 # Avec le modèle 1 main, MediaPipe peut s'accrocher à l'autre main : le
@@ -220,21 +239,32 @@ def run(
                 pointer = None
                 hand = None
                 speed = None
+                scroll_point = None
+                scroll_size = None
                 if selected is not None:
                     hand = hands[selected]
                     features = all_features[selected]
                     raw = hand.landmarks[cfg.pointer.landmark]
                     pointer = pointer_filter(raw[0], raw[1], frame.timestamp_ms / 1000.0)
+                    sx, sy = scroll_point_raw(hand, aspect)
+                    scroll_point = scroll_filter(sx, sy, frame.timestamp_ms / 1000.0)
+                    scroll_size = candidates[selected].hand_size  # unités homogènes
                     if previous_hand is not None:
                         dt_s = (frame.timestamp_ms - previous_hand[0]) / 1000.0
                         speed = wrist_speed(hand.landmarks, previous_hand[1], dt_s, aspect)
                     previous_hand = (frame.timestamp_ms, hand.landmarks)
                 else:
                     pointer_filter.reset()
+                    scroll_filter.reset()
                     previous_hand = None
 
                 # 2) Interprétation puis action.
-                events += machine.update(frame.timestamp_ms, features, pointer, speed)
+                events += machine.update(frame.timestamp_ms, features, pointer, speed,
+                                         scroll_point, scroll_size)
+                scrolling = machine.state == State.SCROLLING
+                if was_scrolling and not scrolling:
+                    actuator.reset_scroll()  # fin du défilement : on oublie les fractions
+                was_scrolling = scrolling
                 if machine.gesture_event:
                     gesture_label = machine.gesture_event
                     gesture_label_ms = frame.timestamp_ms
@@ -274,6 +304,10 @@ def run(
                         ambiguous=machine.ambiguous,
                         pilot_side=side,
                         takeover=roles.takeover,
+                        scroll_posture=machine.scroll_posture if features is not None else "",
+                        scroll_dx=machine.scroll_dx,
+                        scroll_dy=machine.scroll_dy,
+                        scroll_axis=machine.scroll_axis,
                     )
 
                 if show_preview:
@@ -286,7 +320,9 @@ def run(
                         processing_ms, cfg.pointer.zone, support=roles.support,
                         gesture_label=label, hold_progress=machine.hold_progress,
                         contact_point=machine.contact_point, pilot_side=side,
-                        dominant_side=cfg.hand.preferred,
+                        dominant_side=cfg.hand.preferred, scroll_axis=machine.scroll_axis,
+                        scroll_point=None if scroll_point is None
+                        else (scroll_point[0] / aspect, scroll_point[1]),
                     )
                     cv2.imshow(WINDOW_NAME, image)
                     key = cv2.waitKey(1) & 0xFF

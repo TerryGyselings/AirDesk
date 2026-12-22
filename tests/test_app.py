@@ -37,6 +37,7 @@ THUMB_POSITIONS = {
     "index": INDEX_TIP,  # pouce sur le bout de l'index
     "majeur": MIDDLE_TIP,  # pouce sur le bout du majeur
     "trois": (0.47, 0.35, 0.0),  # pouce entre les bouts de l'index et du majeur
+    "deux": (0.60, 0.66, 0.0),  # défilement : pouce replié contre la paume, loin des doigts
 }
 # (posture, nombre d'images)
 SCENARIO = [
@@ -45,9 +46,9 @@ SCENARIO = [
 ]
 
 
-def landmarks(posture: str, dx: float = 0.0):
+def landmarks(posture: str, dx: float = 0.0, dy: float = 0.0):
     """Main verticale, doigts tendus, point de pointage (9) au centre de la zone (décalée de
-    `dx` en x)."""
+    `dx`, `dy`). Posture « deux » : annulaire et auriculaire repliés vers la paume."""
     pts = [(0.0, 0.0, 0.0)] * 21
     pts[0] = (0.50, 0.80, 0.0)
     columns = [0.44, 0.50, 0.56, 0.62]
@@ -62,9 +63,15 @@ def landmarks(posture: str, dx: float = 0.0):
     pts[2] = (0.36, 0.65, 0.0)
     pts[3] = (0.34, 0.58, 0.0)
     pts[4] = THUMB_POSITIONS[posture]
+    if posture == "deux":
+        for i in (2, 3):  # annulaire et auriculaire repliés : bouts revenus vers la paume
+            mcp, pip, dip, tip = fingers[i]
+            pts[pip] = (columns[i], 0.55, 0.0)
+            pts[dip] = (columns[i], 0.60, 0.0)
+            pts[tip] = (columns[i], 0.62, 0.0)
     shifted = []
     for x, y, z in pts:
-        shifted.append((x + dx, y, z))
+        shifted.append((x + dx, y + dy, z))
     return shifted
 
 
@@ -250,3 +257,63 @@ def test_dominant_takeover_keeps_the_right_hand_without_holes(fake_system, monke
         if row["gesture"]:
             gestures.append(row["gesture"])
     assert gestures == ["clic"]
+
+
+# --- Défilement à deux doigts dans la vraie boucle ------------------------------------------
+# (posture, décalage vertical de la main) : activation, posture deux doigts immobile
+# (entrée en défilement), la main monte (le contenu suit : défilement vers le bas en sens
+# naturel), sortie main ouverte, puis un clic pour vérifier que la souris marche encore.
+SCROLL_SCENARIO = (
+    [("ouverte", 0.0)] * 20
+    + [("deux", 0.0)] * 8
+    + [("deux", -0.008 * i) for i in range(1, 21)]
+    + [("ouverte", -0.16)] * 12
+    + [("index", -0.16)] * 8
+    + [("ouverte", -0.16)] * 10
+)
+
+
+class FakeScrollTracker:
+    def __init__(self, *args, **kwargs):
+        self.frame = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def detect(self, rgb, timestamp_ms, max_hands=None):
+        posture, dy = SCROLL_SCENARIO[self.frame]
+        self.frame += 1
+        return [Hand(landmarks(posture, dy=dy), "Left", 0.95)]
+
+
+def test_two_finger_scroll_in_the_main_loop(fake_system, monkeypatch, capsys):
+    monkeypatch.setattr(app, "HandTracker", FakeScrollTracker)
+    monkeypatch.setattr(FakeCamera, "frame_count", len(SCROLL_SCENARIO))
+    app.run(dry_run=True, show_preview=True, log=True, hand_side="right")
+    out = capsys.readouterr().out
+    assert "[simulation] défilement vertical" in out
+    assert "vers le bas" in out  # main qui monte, sens naturel : le contenu monte
+    assert "vers le haut" not in out
+    assert "[simulation] clic gauche en" in out  # la souris marche après le défilement
+    with open(list(fake_system.glob("*.csv"))[0], encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    scrolling = [r for r in rows if r["state"] == "defilement"]
+    assert scrolling
+    for row in scrolling:
+        assert "moveto" not in row["events"]  # curseur figé pendant le défilement
+    assert any(r["scroll_axis"] == "v" for r in scrolling)
+    assert sum(float(r["scroll_dy"] or 0) for r in rows) < 0
+    assert all(r["scroll_dx"] == "" for r in rows)
+    assert rows[len(rows) - 1]["state"] != "defilement"
+    script = Path(__file__).resolve().parents[1] / "scripts" / "analyse_log.py"
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    result = subprocess.run([sys.executable, str(script),
+                             str(list(fake_system.glob("*.csv"))[0])],
+                            capture_output=True, text=True, encoding="utf-8", env=env,
+                            timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert "Défilements : 1" in result.stdout
+    assert "délai entrée -> premier cran" in result.stdout

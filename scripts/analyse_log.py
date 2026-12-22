@@ -51,6 +51,7 @@ from airdesk.log_analysis import (
     refused_for_closing,
     release_grace,
     rise_splits,
+    scroll_episodes,
     still_periods,
     summarize,
     text_histogram,
@@ -185,6 +186,7 @@ def main() -> None:
 
     print()
     print_gestures(rows)
+    print_scrolls(rows)
     print_long_press(rows)
     print_latency(rows, mode, pinches)
     if mode == "press":
@@ -397,6 +399,27 @@ def print_latency(rows, mode: str, pinches) -> None:
 
 
 LONG_PRESS_CANDIDATES = (500, 600, 700, 800, 1000, 1200)
+
+
+def print_scrolls(rows) -> None:
+    """Défilement à deux doigts : épisodes, axe, crans, délai jusqu'au premier cran."""
+    episodes = scroll_episodes(rows)
+    if not episodes:
+        return
+    print(f"Défilements : {len(episodes)}")
+    delays = []
+    for e in episodes:
+        axis = {"v": "vertical", "h": "horizontal"}.get(e.axis, "aucun cran")
+        first = "-" if e.first_notch_ms is None else f"{e.first_notch_ms} ms"
+        print(f"  {e.start_ms:>8} ms : {e.duration_ms:>5} ms, {axis:<10}, crans x "
+              f"{e.notches_x:+6.1f} y {e.notches_y:+6.1f}, premier cran après {first}")
+        if e.first_notch_ms is not None:
+            delays.append(e.first_notch_ms)
+    if delays:
+        mean, p95 = mean_and_p95(delays)
+        print(f"  délai entrée -> premier cran : moyenne {mean:.0f} ms, P95 {p95:.0f} ms "
+              "(effet de axis_lock_distance)")
+    print()
 
 
 def print_gestures(rows) -> None:

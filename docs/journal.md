@@ -982,3 +982,85 @@ et `2026-12-22_16-29-36`) :
 
 Branche `vocabulaire-trois-pincements` fusionnée dans `main`. Étapes suivantes prévues :
 défilement et vue des fenêtres.
+
+## 2026-12-22 — Défilement à deux doigts (étape 1 : code et protocole v6)
+
+Branche `defilement-deux-doigts`. Plan validé, avec ces réponses : sortie du curseur en mode
+« absorb », molette haute résolution par SendInput avec repli pynput, seuils provisoires, et
+deux séquences ajoutées au protocole v6.
+
+**Posture** (`interpretation/scroll.py`, fonction pure) :
+
+- index et majeur tendus (≥ 0,85) ;
+- annulaire et auriculaire repliés (< 0,65) ;
+- pouce loin de l'index ET du majeur (≥ 0,70), et qui ne s'en approche pas (fermeture
+  ≤ 0,4) ;
+- écart index-majeur ≤ 0,6 (nouveau descripteur `index_middle_gap`).
+
+C'est la posture du glisser à trois doigts, pouce écarté : **seul le pouce distingue les deux
+gestes**. Données v4 + v5 : trois doigts, annulaire et auriculaire médiane 0,27 ; main
+ouverte P5 0,99. Recouvrement sur le pouce : jusqu'à 0,77 (P95) entre deux tapes à trois
+doigts.
+
+**Machine** : nouvel état `SCROLLING`.
+
+- Entrée depuis ACTIF seulement : `enter_frames` images de posture, aucun pincement en cours.
+- Sortie après `exit_grace_ms` hors posture (rien n'est émis pendant ce délai ; si la
+  posture revient, nouvel ancrage), ou tout de suite au contact du pouce.
+- Le curseur est figé pendant le défilement.
+- `ScrollTracker` : bande morte sur la position (garde les mouvements lents), axe verrouillé
+  à `axis_lock_distance` et compté à partir de ce point (pas de bond), crans = déplacement
+  × gain, sens naturel.
+
+**Sortie du curseur, mode absorb** (règles validées) :
+
+- main immobile → curseur immobile ;
+- seule la composante du mouvement de la main sur l'axe curseur-main résorbe l'écart
+  (`absorb_ratio` 0,5). Interprétation retenue de « la composante dirigée vers la main » :
+  le mouvement projeté sur cet axe, dans les deux sens ;
+- jamais à l'opposé de la main (démontré : produit scalaire ≥ 0 si ratio ≤ 1 ; test
+  paramétré) ;
+- la cible reste dans l'écran ;
+- les clics épinglés partent de la position affichée ;
+- l'écart est remis à zéro en veille, à chaque nouvelle entrée en défilement, et à la reprise
+  par une autre main (choix : la nouvelle main repart de sa position).
+
+**Actionneur** :
+
+- `Scroll(dx, dy)` en crans réels, avec un accumulateur des fractions ;
+- Windows : `SendInput` (`MOUSEEVENTF_WHEEL` / `HWHEEL`, unités de 1/120) dans
+  `actuator/wheel_windows.py` ;
+- ailleurs : pynput par crans ;
+- simulation : « défilement vertical : 1 cran(s) vers le bas ».
+
+Un test a trouvé un défaut d'arrondi : 10 × 0,3 = 2,9999… donnait 2 crans au lieu de 3. Une
+tolérance de 1e-9 est ajoutée dans `whole_units`.
+
+**Vérification sur les données v5** : rejeu des 22 séquences avec le défilement actif →
+**0 défilement parasite**, et des gestes de pincement identiques à la matrice validée.
+
+**Protocole v6** (`record_gestures.py --protocol 6`) : 11 séquences par main, environ
+5 min pour les deux mains.
+
+- défilements vertical et horizontal, au centre et de profil, au métronome ;
+- `defil_lent` (vérifie que la bande morte ne mange pas les mouvements lents) ;
+- `debrayages` ;
+- `ouverte_deux_doigts` ;
+- négatifs : `main_ouverte_rapide`, `trois_doigts_glisser`, `poing`, `main_repos_profil`.
+
+Le métronome (`scroll_cue`) est une seule fonction, partagée entre l'affichage et
+l'analyse.
+
+**Analyse** (`scroll_analysis.py`, `analyse_defilement.py`) :
+
+- séparation de la posture par descripteur et par négatif (marge et Youden) ;
+- rejeu de la vraie machine : épisodes, bon axe, bon sens, crans inattendus (débrayages,
+  négatifs), faux gestes ;
+- délai entre l'entrée en posture et le premier cran (on descendra `axis_lock_distance` à
+  0,10 si c'est trop lent).
+
+Limites :
+
+- le point suivi est reconstitué à partir du poignet et des points normalisés (la taille de
+  main enregistrée est en unités de l'image) ;
+- seuils provisoires, à fixer sur les données v6 avant le test réel.
