@@ -257,9 +257,12 @@ tableur, un cran horizontal déplace moins de colonnes qu'un cran vertical de li
 
 **Vertical à la molette, horizontal aux flèches** (par défaut ; démarrage : « Défilement à
 deux doigts : vertical molette, horizontal flèches »). PowerPoint en diaporama et Canva
-ignorent la molette mais suivent les flèches du clavier. En flèches, une pression par
-`arrow_step` (0,25 taille de main) de parcours : main vers la gauche → flèche droite
-(diapositive suivante), main vers la droite → flèche gauche. **Effets de bord** : dans un
+ignorent la molette mais suivent les flèches du clavier. **Une diapositive par trait** :
+une seule flèche par entrée en défilement, quand le trait atteint `arrow_trigger` (0,2 taille
+de main) ; main vers la gauche → flèche droite (diapositive suivante), main vers la droite →
+flèche gauche. Pour la diapositive suivante, **ouvrir la main** (débrayage), revenir, refaire
+le trait ; un retour en gardant la posture n'envoie rien. `arrows_per_stroke: false` revient
+à une flèche par `arrow_step` (0,25 taille de main) de parcours. **Effets de bord** : dans un
 tableur, les flèches déplacent la cellule active (au lieu de faire défiler la feuille) ;
 dans un champ de texte, elles déplacent le curseur de saisie. Pour revenir à la molette
 horizontale : `scroll.horizontal_output: wheel` (dans `config/local.yaml`, par exemple).

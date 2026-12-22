@@ -270,11 +270,19 @@ scroll:
   # horizontal_output: wheel (ici ou dans config/local.yaml).
   vertical_output: wheel
   horizontal_output: arrows
-  # En flèches : une pression chaque fois que le parcours sur l'axe atteint arrow_step
+  # Avec arrows_per_stroke: false : une pression chaque fois que le parcours atteint arrow_step
   # (tailles de main) ; reste gardé, remis à zéro à chaque entrée et changement d'axe. Sens
   # naturel : main vers la gauche -> flèche droite (diapositive suivante), main vers le
   # haut -> flèche bas.
   arrow_step: 0.25
+  # UNE flèche par trait (défaut) : une diapositive par trait. La flèche part quand le
+  # parcours sur l'axe atteint arrow_trigger (tailles de main), dans le sens du trait ; puis
+  # plus rien jusqu'à la sortie du défilement, même au retour. Pour la diapositive suivante :
+  # ouvrir la main (débrayage), revenir, refaire le trait. Test réel (PowerPoint, Canva) :
+  # avec une flèche par arrow_step (0,25), un trait normal (≈ 0,5 taille de main) envoyait
+  # 2 flèches, donc 2 diapositives. false = une flèche par arrow_step.
+  arrows_per_stroke: true
+  arrow_trigger: 0.2
   # Sens naturel : le contenu suit la main (main qui monte -> contenu qui monte).
   natural: true
   # Axe (vertical / horizontal) choisi au-delà de ce déplacement. v6 : 0,15 -> 0,10 (premier

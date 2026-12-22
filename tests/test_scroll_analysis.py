@@ -1,5 +1,7 @@
 """Tests de l'analyse du protocole v6 (scroll_analysis.py), sur des prises synthétiques."""
 
+from dataclasses import replace
+
 from airdesk.config import load_config
 from airdesk.gesture_analysis import Sample, add_closing_speeds
 from airdesk.interpretation.state_machine import Scroll
@@ -164,18 +166,22 @@ def test_replay_with_the_one_euro_filter_like_the_live_app():
 
 
 def test_horizontal_take_counts_arrows_with_the_default_outputs():
-    """Défaut : horizontal aux flèches. Main vers la gauche pendant 1,5 s : flèches droite
-    seulement, dans le sens de la main, aucun cran de molette horizontal."""
+    """Défaut : horizontal aux flèches, une par trait. Main vers la gauche pendant 1,5 s :
+    une seule flèche droite, aucun cran de molette horizontal ; en mode une flèche par
+    arrow_step, plusieurs."""
     samples = take("defil_horizontal_main_droite", [(TWO_EXT, 0.9, 0.9, 0.5)] * 60)
     for i in range(len(samples)):
         x = 0.6 if i < 8 else 0.6 - 0.004 * (i - 8)  # immobile, puis vers la gauche
         samples[i] = ScrollSample(samples[i].sample, (x, 0.5), SIZE, 0.3)
     r = replay_take("defil_horizontal_main_droite", samples, CFG.pinch, CFG.fingers,
                     CFG.scroll)
-    assert r.arrows.get("right", 0) >= 3
-    assert "left" not in r.arrows
+    assert r.arrows == {"right": 1}  # une flèche par trait (défaut)
     assert r.arrow_direction_wrong == 0
     assert r.notches_x == 0.0
+    steps = replay_take("defil_horizontal_main_droite", samples, CFG.pinch, CFG.fingers,
+                        replace(CFG.scroll, arrows_per_stroke=False))
+    assert steps.arrows.get("right", 0) >= 3  # une flèche par arrow_step
+    assert "left" not in steps.arrows
 
 
 def test_key_follows_hand():

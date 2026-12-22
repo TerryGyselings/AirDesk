@@ -147,6 +147,10 @@ class ScrollConfig:
     vertical_output: str = "wheel"
     horizontal_output: str = "arrows"
     arrow_step: float = 0.25
+    # Une seule flèche par entrée en défilement (une diapositive par trait), envoyée quand le
+    # parcours sur l'axe atteint arrow_trigger ; false = une flèche par arrow_step.
+    arrows_per_stroke: bool = True
+    arrow_trigger: float = 0.2
     natural: bool = True
     axis_lock_distance: float = 0.10
     dead_zone: float = 0.02
@@ -183,6 +187,8 @@ class ScrollConfig:
                               "(choix : wheel, arrows)")
         if self.arrow_step <= 0:
             errors.append("scroll.arrow_step doit être strictement positif")
+        if self.arrow_trigger <= 0:
+            errors.append("scroll.arrow_trigger doit être strictement positif")
         if self.exit_cursor not in ("absorb", "jump"):
             errors.append(f"scroll.exit_cursor inconnu : '{self.exit_cursor}' "
                           "(choix : absorb, jump)")

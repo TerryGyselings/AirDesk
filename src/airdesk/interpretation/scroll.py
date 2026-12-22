@@ -79,6 +79,11 @@ class ScrollTracker:
       défilement et à chaque changement d'axe). Les flèches de l'image sont dans `keys`
       après chaque `update` (le tuple renvoyé ne garde que les crans de molette).
       PowerPoint en diaporama et Canva ignorent la molette horizontale, pas les flèches.
+    - Une flèche par trait (`arrows_per_stroke`, défaut) : UNE seule flèche par entrée en
+      défilement, quand le parcours sur l'axe atteint `arrow_trigger`, dans le sens du
+      trait ; plus rien ensuite jusqu'à la sortie, même au retour dans l'autre sens. Une
+      reprise après un court trou de posture n'est pas un nouveau trait. Test réel : avec une
+      flèche par arrow_step, un trait normal (≈ 0,5 taille de main) faisait 2 diapositives.
 
     Les points sont en unités homogènes (x multiplié par l'aspect, comme y), `size` est la
     taille de main dans les mêmes unités.
@@ -96,6 +101,8 @@ class ScrollTracker:
         # et flèches à envoyer pour l'image en cours ("left", "right", "up", "down").
         self._arrow_rest = 0.0
         self.keys: list[str] = []
+        # Une flèche par trait : la flèche de cette entrée en défilement est-elle partie ?
+        self._stroke_arrow_sent = False
 
     def start(self, point: tuple[float, float], keep_axis: bool = False) -> None:
         """Nouvel ancrage (entrée en défilement)."""
@@ -104,6 +111,7 @@ class ScrollTracker:
         self._last = point
         self._recent = []
         self._arrow_rest = 0.0
+        self._stroke_arrow_sent = False
         if not keep_axis:
             self.axis = None
 
@@ -112,8 +120,10 @@ class ScrollTracker:
         (le mouvement fait pendant le trou ne compte pas), axe et reste des flèches gardés
         (ce n'est pas une nouvelle entrée)."""
         rest = self._arrow_rest
+        sent = self._stroke_arrow_sent
         self.start(point, keep_axis=True)
         self._arrow_rest = rest
+        self._stroke_arrow_sent = sent  # pas un nouveau trait
 
     def update(self, point: tuple[float, float], size: float) -> tuple[float, float]:
         """Crans de molette (dx, dy) à émettre pour cette image ; les flèches de l'image sont
@@ -162,6 +172,8 @@ class ScrollTracker:
         natural est faux."""
         if not self.cfg.natural:
             key_if_negative, key_if_positive = key_if_positive, key_if_negative
+        if self.cfg.arrows_per_stroke:
+            return self._stroke_arrow(move, key_if_negative, key_if_positive)
         self._arrow_rest += move
         keys = []
         step = self.cfg.arrow_step
@@ -173,6 +185,21 @@ class ScrollTracker:
             keys.append(key_if_positive)
             self._arrow_rest -= step
         return keys
+
+    def _stroke_arrow(self, move: float, key_if_negative: str, key_if_positive: str
+                      ) -> list[str]:
+        """Une flèche par trait : la première fois que le parcours sur l'axe atteint
+        `arrow_trigger`, une flèche dans le sens du trait ; ensuite plus rien jusqu'à la
+        prochaine entrée en défilement (start)."""
+        if self._stroke_arrow_sent:
+            return []
+        self._arrow_rest += move
+        if abs(self._arrow_rest) < self.cfg.arrow_trigger - 1e-9:
+            return []
+        self._stroke_arrow_sent = True
+        key = key_if_negative if self._arrow_rest < 0 else key_if_positive
+        self._arrow_rest = 0.0
+        return [key]
 
     def _relock(self, move_x: float, move_y: float) -> bool:
         """Ajoute le déplacement à la fenêtre glissante et bascule d'axe si l'autre axe y

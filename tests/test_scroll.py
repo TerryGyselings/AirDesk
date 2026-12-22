@@ -290,10 +290,11 @@ def test_horizontal_uses_its_own_gain():
 
 # --- Flèches du clavier (horizontal par défaut) ---------------------------------------------
 
-ARROWS = ScrollConfig()  # vertical molette, horizontal flèches
+ARROWS = ScrollConfig()  # vertical molette, horizontal flèches, une flèche par trait
+STEPS = ScrollConfig(arrows_per_stroke=False)  # une flèche par arrow_step (ancien mode)
 
 
-def track_keys(points, cfg=ARROWS):
+def track_keys(points, cfg=STEPS):
     """Comme track, mais renvoie (suivi, crans de molette, flèches)."""
     tracker = ScrollTracker(cfg)
     tracker.start(points[0])
@@ -317,12 +318,14 @@ def test_defaults_vertical_wheel_horizontal_arrows():
     assert ARROWS.vertical_output == "wheel"
     assert ARROWS.horizontal_output == "arrows"
     assert ARROWS.arrow_step == 0.25
+    assert ARROWS.arrows_per_stroke is True
+    assert ARROWS.arrow_trigger == 0.2
 
 
 def test_one_arrow_per_arrow_step():
-    """Main vers la gauche de 1,0 taille de main : verrouillage à 0,10 (puis bande morte),
-    donc environ 0,88 de parcours compté -> 3 flèches droite (diapositive suivante), et
-    aucun cran de molette."""
+    """arrows_per_stroke false : main vers la gauche de 1,0 taille de main ; verrouillage à
+    0,10 (puis bande morte), donc environ 0,88 de parcours compté -> 3 flèches droite
+    (diapositive suivante), et aucun cran de molette."""
     tracker, wheel, keys = track_keys(horizontal_stroke(-1.0))
     assert tracker.axis == AXIS_HORIZONTAL
     assert keys == ["right", "right", "right"]
@@ -337,13 +340,14 @@ def test_nothing_below_the_arrow_step():
 def test_hand_to_the_right_gives_left_arrows_and_natural_false_inverts():
     _, _, keys = track_keys(horizontal_stroke(0.7))
     assert keys == ["left", "left"]
-    _, _, keys = track_keys(horizontal_stroke(-0.7), ScrollConfig(natural=False))
+    inverted = ScrollConfig(arrows_per_stroke=False, natural=False)
+    _, _, keys = track_keys(horizontal_stroke(-0.7), inverted)
     assert keys == ["left", "left"]
 
 
 def test_arrow_accumulator_keeps_the_rest_across_small_moves():
     """Petits déplacements de 0,05 taille de main : une flèche toutes les 5 images."""
-    tracker = ScrollTracker(ARROWS)
+    tracker = ScrollTracker(STEPS)
     tracker.start((0.5, 0.5))
     x = 0.5
     keys = []
@@ -358,7 +362,7 @@ def test_arrow_accumulator_keeps_the_rest_across_small_moves():
 
 
 def test_arrow_rest_is_reset_at_each_entry_and_axis_change():
-    tracker = ScrollTracker(ARROWS)
+    tracker = ScrollTracker(STEPS)
     tracker.start((0.5, 0.5))
     x = 0.5
     for _ in range(8):  # verrouillage puis 0,2 taille de main : reste < arrow_step
@@ -383,7 +387,7 @@ def test_arrow_rest_is_reset_at_each_entry_and_axis_change():
 
 def test_resume_keeps_the_arrow_rest():
     """Court trou de posture (pas une nouvelle entrée) : le reste est gardé."""
-    tracker = ScrollTracker(ARROWS)
+    tracker = ScrollTracker(STEPS)
     tracker.start((0.5, 0.5))
     x = 0.5
     for _ in range(6):
@@ -405,7 +409,7 @@ def test_vertical_stays_on_the_wheel_by_default():
 def test_vertical_arrows_when_configured():
     """vertical_output arrows : main vers le haut -> flèche bas (le contenu monte), vers le
     bas -> flèche haut."""
-    cfg = ScrollConfig(vertical_output="arrows")
+    cfg = ScrollConfig(vertical_output="arrows", arrows_per_stroke=False)
     up = [(0.5, 0.5 - 0.005 * i) for i in range(41)]
     _, wheel, keys = track_keys(up, cfg)
     assert keys == ["down", "down", "down"]
@@ -419,3 +423,86 @@ def test_horizontal_wheel_when_configured():
     _, wheel, keys = track_keys(horizontal_stroke(-1.0), ScrollConfig(horizontal_output="wheel"))
     assert keys == []
     assert total(wheel)[0] > 0  # main vers la gauche, sens naturel : dx > 0
+
+
+# --- Une flèche par trait (défaut) -------------------------------------------------------------
+
+
+def stroke_keys(points, cfg=ARROWS):
+    return track_keys(points, cfg)[2]
+
+
+def test_short_stroke_above_the_trigger_sends_one_arrow():
+    """0,4 taille de main vers la gauche : ≈ 0,28 compté après le verrouillage (> 0,2)."""
+    assert stroke_keys(horizontal_stroke(-0.4)) == ["right"]
+
+
+def test_stroke_below_the_trigger_sends_nothing():
+    assert stroke_keys(horizontal_stroke(-0.25)) == []  # ≈ 0,13 compté (< 0,2)
+
+
+def test_long_stroke_sends_only_one_arrow():
+    assert stroke_keys(horizontal_stroke(-2.0, steps=80)) == ["right"]
+    assert stroke_keys(horizontal_stroke(1.5, steps=60)) == ["left"]
+
+
+def test_back_and_forth_without_leaving_sends_one_arrow():
+    """Aller vers la gauche puis retour vers la droite, posture gardée : 1 seule flèche
+    (celle du trait aller), rien au retour."""
+    points = horizontal_stroke(-0.8)
+    points += horizontal_stroke(0.8, start=points[-1][0])[1:]
+    assert stroke_keys(points) == ["right"]
+
+
+def test_two_strokes_separated_by_a_new_entry_send_two_arrows():
+    """Deux traits séparés par une ouverture de la main (sortie puis nouvelle entrée) :
+    2 flèches."""
+    tracker = ScrollTracker(ARROWS)
+    keys = []
+    for _ in range(2):
+        points = horizontal_stroke(-0.6)
+        tracker.start(points[0])  # nouvelle entrée en défilement
+        for p in points[1:]:
+            tracker.update(p, SIZE)
+            keys += tracker.keys
+    assert keys == ["right", "right"]
+
+
+def test_short_posture_glitch_is_not_a_new_stroke():
+    tracker = ScrollTracker(ARROWS)
+    points = horizontal_stroke(-0.6)
+    tracker.start(points[0])
+    keys = []
+    for p in points[1:]:
+        tracker.update(p, SIZE)
+        keys += tracker.keys
+    tracker.resume(points[-1])  # reprise après un trou de posture : même entrée
+    for p in horizontal_stroke(-0.6, start=points[-1][0])[1:]:
+        tracker.update(p, SIZE)
+        keys += tracker.keys
+    assert keys == ["right"]
+
+
+def test_natural_false_inverts_the_stroke_arrow():
+    assert stroke_keys(horizontal_stroke(-0.6), ScrollConfig(natural=False)) == ["left"]
+
+
+def test_wheel_still_works_after_switching_to_a_wheel_axis():
+    """Flèche envoyée sur l'horizontal, puis la main part franchement vers le haut : l'axe
+    bascule vers le vertical (molette), qui défile normalement."""
+    tracker = ScrollTracker(ARROWS)
+    points = horizontal_stroke(-0.6)
+    tracker.start(points[0])
+    keys = []
+    for p in points[1:]:
+        tracker.update(p, SIZE)
+        keys += tracker.keys
+    wheel = []
+    x, y = points[-1]
+    for _ in range(40):
+        y -= 0.005
+        wheel.append(tracker.update((x, y), SIZE))
+        keys += tracker.keys
+    assert keys == ["right"]
+    assert tracker.axis == AXIS_VERTICAL
+    assert total(wheel)[1] < 0  # molette verticale, sens naturel

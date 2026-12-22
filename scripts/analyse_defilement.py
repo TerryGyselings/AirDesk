@@ -126,9 +126,13 @@ def main() -> None:
                 false_gestures += len(r.gestures)
     print()
     print("  sens/main : le cran suit-il le déplacement réel de la main sur la même image ;")
+    if sc.arrows_per_stroke:
+        rhythm = f"une flèche par trait, à {sc.arrow_trigger} taille de main"
+    else:
+        rhythm = f"une flèche par {sc.arrow_step} taille de main"
     print("  flèches : D droite, G gauche, H haut, B bas ; sens = dans le sens de la main "
           f"(réglage : vertical {sc.vertical_output}, horizontal {sc.horizontal_output}, "
-          f"une flèche par {sc.arrow_step} taille de main).")
+          f"{rhythm}).")
     print(f"  sens/métr. : comparé au métronome décalé de {CUE_REACTION_MS} ms (temps de "
           "réaction) ; inclut les écarts de l'utilisateur à la consigne.")
     print_delays("1re entrée de chaque séquence", first_delays)

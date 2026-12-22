@@ -1302,3 +1302,42 @@ un champ de texte, le curseur de saisie. Pour revenir à la molette horizontale 
 
 Le délai « premier cran » ne compte que la molette : les séquences horizontales n'y
 figurent plus (n = 11 au lieu de 13).
+
+## 2026-12-22 (suite) — Flèches : une diapositive par trait
+
+Test réel (PowerPoint, Canva) : les flèches fonctionnent, mais elles sont trop sensibles.
+Avec `arrow_step` 0,25, un trait normal (environ 0,5 taille de main) envoyait 2 flèches,
+donc 2 diapositives.
+
+**Changement** : nouveau réglage `scroll.arrows_per_stroke: true` (défaut).
+
+- En sortie flèches, **une seule flèche par entrée en défilement**. Elle part quand le
+  parcours sur l'axe verrouillé atteint `arrow_trigger` (nouveau réglage, 0,2 taille de
+  main), dans le sens du trait (sens naturel inchangé).
+- Ensuite, plus aucune flèche jusqu'à la sortie du défilement, y compris pour un retour dans
+  l'autre sens. Un court trou de posture (reprise sans nouvelle entrée) ne compte pas comme
+  un nouveau trait.
+- Si l'axe bascule vers un axe à la molette en cours d'épisode, la molette fonctionne
+  normalement.
+- Pour la diapositive suivante : ouvrir la main (débrayage), revenir, refaire le trait.
+- `arrows_per_stroke: false` garde l'ancien comportement (une flèche par `arrow_step`).
+
+Tests :
+
+- un trait court au-dessus du seuil, ou un trait long, donne 1 flèche ; sous le seuil, rien ;
+- un aller-retour sans sortie donne 1 flèche ;
+- deux traits séparés par une nouvelle entrée donnent 2 flèches ;
+- un trou de posture court ne donne pas de 2e flèche ;
+- `natural: false` inverse le sens, et la molette marche toujours après une bascule d'axe ;
+- l'ancien mode est inchangé (tests réglés en `arrows_per_stroke: false`) ;
+- dans la vraie boucle `app.run` : deux traits horizontaux longs séparés par une main ouverte
+  donnent exactement 2 flèches droite.
+
+**Rejeu v6** : une flèche par séquence horizontale (G1 ou D1, toutes dans le sens de la main),
+puisque chacune est un seul épisode où la posture est tenue pendant tous les allers-retours ;
+`defil_lent` donne D1 G1 (main droite, 2 épisodes) et D1 (main gauche). 0 flèche et 0 cran
+sur les négatifs. Le vertical est inchangé.
+
+Dans `defil_horizontal_profil`, la colonne « bon axe » vaut 1/22 (main droite) et 1/12 (main
+gauche) : après la flèche, la main dérive, l'axe bascule vers le vertical, et ce sont des
+crans de molette verticaux qui sont comptés à tort sur la consigne horizontale.
