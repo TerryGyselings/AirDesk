@@ -267,7 +267,8 @@ SCROLL_SCENARIO = (
     [("ouverte", 0.0)] * 20
     + [("deux", 0.0)] * 8
     + [("deux", -0.008 * i) for i in range(1, 21)]
-    + [("ouverte", -0.16)] * 12
+    # Sortie après exit_grace_ms (150 ms), puis post_exit_block_ms (400 ms) sans pincement.
+    + [("ouverte", -0.16)] * 22
     + [("index", -0.16)] * 8
     + [("ouverte", -0.16)] * 10
 )

@@ -246,9 +246,21 @@ scroll:
   # Pas de condition de vitesse pendant ce temps (ms) après une sortie de défilement : le
   # débrayage (on lâche, on revient vite, on reprend) doit rester possible.
   clutch_window_ms: 1500
+  # Après une sortie de défilement, aucun nouveau pincement n'est accepté pendant ce temps
+  # (ms) ; le log indique entry_block « apres_defilement ». Test réel dans un tableur (log
+  # 2026-12-22_17-46-38) : 4 glisser sur 5 démarraient 77, 93, 109 et 266 ms après la
+  # sortie, main basse (wrist_y 0,77-0,88), pouce-majeur 0,11-0,26 : en relâchant la posture
+  # après un trait vers le bas, les doigts se replient vers le pouce (faux pincement à trois
+  # doigts). Un pincement encore tenu à la fin du délai ne déclenche rien tant qu'il n'a pas
+  # été relâché (pas de glisser différé). 0 = pas de blocage.
+  post_exit_block_ms: 400
   # Crans de molette par taille de main parcourue (≈ 18 lignes avec 3 lignes par cran sous
   # Windows). À régler au ressenti.
   gain: 6.0
+  # Gain de l'axe horizontal (gain ci-dessus = vertical). Tableur (log 17-46-38) : à trait
+  # égal, autant de crans (environ 20), mais un cran horizontal déplace moins de colonnes
+  # qu'un cran vertical de lignes -> 1,5 x gain.
+  gain_horizontal: 9.0
   # Sens naturel : le contenu suit la main (main qui monte -> contenu qui monte).
   natural: true
   # Axe (vertical / horizontal) choisi au-delà de ce déplacement. v6 : 0,15 -> 0,10 (premier

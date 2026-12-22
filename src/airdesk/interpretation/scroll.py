@@ -71,7 +71,8 @@ class ScrollTracker:
       l'autre axe y dépasse relock_ratio fois celui de l'axe verrouillé, on bascule (aucun
       cran pour cette image), puis on vide la fenêtre. Un arc, du bruit ou un aller-retour
       sur le même axe ne font pas basculer (voir tests/test_scroll.py).
-    - Crans = déplacement sur l'axe (tailles de main) x `gain`, signe selon `natural`.
+    - Crans = déplacement sur l'axe (tailles de main) x `gain` (vertical) ou
+      `gain_horizontal` (horizontal), signe selon `natural`.
 
     Les points sont en unités homogènes (x multiplié par l'aspect, comme y), `size` est la
     taille de main dans les mêmes unités.
@@ -126,7 +127,9 @@ class ScrollTracker:
             return (0.0, sign * move_y * self.cfg.gain)
         # Image en miroir : x vers la droite de l'utilisateur. Main vers la droite, sens
         # naturel : le contenu va à droite, on découvre la gauche : dx < 0.
-        return (-sign * move_x * self.cfg.gain, 0.0)
+        # Gain propre à l'horizontal : dans un tableur, un cran horizontal déplace moins de
+        # colonnes qu'un cran vertical de lignes (test réel du 2026-12-22).
+        return (-sign * move_x * self.cfg.gain_horizontal, 0.0)
 
     def _relock(self, move_x: float, move_y: float) -> bool:
         """Ajoute le déplacement à la fenêtre glissante et bascule d'axe si l'autre axe y

@@ -248,6 +248,13 @@ glisser. Pendant `clutch_window_ms` (1,5 s) après une sortie, la condition de v
 s'applique pas : on peut revenir vite. La reprise repart d'un nouveau point d'ancrage, sans
 saut.
 
+**Après un défilement**, aucun pincement n'est accepté pendant `post_exit_block_ms`
+(400 ms) : en relâchant la posture après un trait vers le bas, les doigts se replient vers
+le pouce, ce qui ressemblait à un glisser. Le délai « main baissée = veille » (`rest_ms`)
+ne court pas pendant le défilement : un trait qui finit en bas de l'image ne met plus en
+veille. L'axe horizontal a son propre gain (`gain_horizontal`, 1,5 fois `gain`) : dans un
+tableur, un cran horizontal déplace moins de colonnes qu'un cran vertical de lignes.
+
 Sens naturel (`natural` : main vers le haut = contenu qui monte), axe
 choisi au premier mouvement net (`axis_lock_distance`) et changé si la main part franchement
 dans l'autre direction (`relock_ratio`), et **le curseur suit toujours la main**

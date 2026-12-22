@@ -269,3 +269,18 @@ def test_cursor_target_stays_on_screen():
     """Main à 0,9, écart +0,3 : la cible sortirait (1,2), l'écart est ramené à 0,1."""
     assert clamp_offset((0.9, 0.5), (0.3, 0.0)) == pytest.approx((0.1, 0.0))
     assert clamp_offset((0.1, 0.5), (-0.3, 0.2)) == pytest.approx((-0.1, 0.2))
+
+
+def test_horizontal_uses_its_own_gain():
+    """Trait égal (0,5 taille de main) : l'horizontal donne gain_horizontal / gain fois plus
+    de crans que le vertical (9 / 6 = 1,5 par défaut : tableur, un cran horizontal déplace
+    moins de colonnes qu'un cran vertical de lignes)."""
+    vertical = [(0.5, 0.5 - 0.005 * i) for i in range(21)]
+    horizontal = [(0.5 + 0.005 * i, 0.5) for i in range(21)]
+    _, out_v = track(vertical)
+    _, out_h = track(horizontal)
+    notches_v = abs(total(out_v)[1])
+    notches_h = abs(total(out_h)[0])
+    assert notches_h == pytest.approx(notches_v * CFG.gain_horizontal / CFG.gain, rel=1e-6)
+    assert notches_h == pytest.approx((0.5 - CFG.axis_lock_distance - CFG.dead_zone)
+                                      * CFG.gain_horizontal, abs=0.3)

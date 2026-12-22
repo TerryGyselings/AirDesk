@@ -128,9 +128,17 @@ class ScrollConfig:
     # après une sortie de défilement (débrayage).
     max_entry_speed: float = 1.2
     clutch_window_ms: float = 1500
+    # Après une sortie de défilement, aucun nouveau pincement n'est accepté pendant ce temps
+    # (ms) : en relâchant la posture, les doigts se replient vers le pouce (faux pincement à
+    # trois doigts). Un pincement encore tenu à la fin du délai ne déclenche rien tant
+    # qu'il n'a pas été relâché. 0 = pas de blocage.
+    post_exit_block_ms: float = 400
     # Mouvement : crans de molette par taille de main parcourue, sens naturel (le contenu
     # suit la main), axe verrouillé au-delà de axis_lock_distance, bande morte dead_zone.
     gain: float = 6.0
+    # Gain de l'axe horizontal (gain sert au vertical) : dans un tableur, un cran horizontal
+    # déplace moins de colonnes qu'un cran vertical de lignes.
+    gain_horizontal: float = 9.0
     natural: bool = True
     axis_lock_distance: float = 0.10
     dead_zone: float = 0.02
@@ -151,8 +159,8 @@ class ScrollConfig:
         errors = []
         for name in ("min_finger_extension", "max_folded_extension", "min_thumb_distance",
                      "max_thumb_closing_speed", "max_index_middle_gap", "exit_grace_ms",
-                     "max_entry_speed", "clutch_window_ms", "gain", "axis_lock_distance",
-                     "dead_zone"):
+                     "max_entry_speed", "clutch_window_ms", "post_exit_block_ms", "gain",
+                     "gain_horizontal", "axis_lock_distance", "dead_zone"):
             if getattr(self, name) < 0:
                 errors.append(f"scroll.{name} doit être positif ou nul")
         if self.enter_frames < 1:

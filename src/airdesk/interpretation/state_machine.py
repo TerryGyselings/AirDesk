@@ -202,6 +202,8 @@ class GestureStateMachine:
         self._posture_frames = 0
         self._scroll_exit_ms: float | None = None
         self._last_scroll_exit_ms: float | None = None  # dernière sortie (débrayage)
+        # Pincement commencé pendant post_exit_block_ms et pas encore relâché.
+        self._held_since_scroll = False
         self._offset = (0.0, 0.0)
         self._prev_hand_target: tuple[float, float] | None = None
         self._contact_offset = (0.0, 0.0)  # écart au moment du contact (clics épinglés)
@@ -265,8 +267,9 @@ class GestureStateMachine:
         self.closing_speed_3d: float | None = None
         self.closing_speed_middle: float | None = None
         # Pourquoi un pincement ne peut pas commencer à cette image (colonne entry_block du
-        # log) : "veille", "hors_zone", "pincement_en_cours", ou la raison de la règle
-        # ("ratio", "autres_doigts", "fermeture"...) ; "" si l'entrée est possible.
+        # log) : "veille", "hors_zone", "pincement_en_cours", "defilement",
+        # "apres_defilement" (post_exit_block_ms), ou la raison de la règle ("ratio",
+        # "autres_doigts", "fermeture"...) ; "" si l'entrée est possible.
         self.entry_block = ""
         self._arm_start_ms: float | None = None
         self._last_seen_ms: float | None = None
@@ -381,7 +384,11 @@ class GestureStateMachine:
             return events
 
         # --- Main baissée sous la zone pendant rest_ms : retour en veille ---
-        if self.engagement.rest_ms > 0 and below_zone(pointer[1], zone):
+        # Pas pendant un défilement : un trait vers le bas finit souvent en bas de l'image
+        # (log 2026-12-22_17-46-38 : veille 60 ms après la sortie, le délai avait couru
+        # pendant le trait). Le compteur repart de zéro à la sortie.
+        lowered = below_zone(pointer[1], zone) and self.state != State.SCROLLING
+        if self.engagement.rest_ms > 0 and lowered:
             if self._below_since_ms is None:
                 self._below_since_ms = t_ms
             elif t_ms - self._below_since_ms >= self.engagement.rest_ms:
@@ -510,13 +517,38 @@ class GestureStateMachine:
             self.scroll_dy = dy
         return True
 
+    def _blocked_after_scroll(self, t_ms, index_value, middle_value) -> bool:
+        """Aucun nouveau pincement pendant `post_exit_block_ms` après une sortie de
+        défilement (log 2026-12-22_17-46-38 : 4 glisser sur 5 démarraient 77 à 266 ms après
+        la sortie ; en relâchant la posture après un trait vers le bas, les doigts se
+        replient vers le pouce, pouce-majeur 0,11 à 0,26 : un faux pincement à trois doigts).
+
+        Un pincement commencé pendant ce délai et encore tenu après ne déclenche rien tant
+        qu'il n'a pas été relâché (doigts au-dessus des seuils de sortie) : pas de glisser
+        différé."""
+        if self._last_scroll_exit_ms is None or self.scroll.post_exit_block_ms <= 0:
+            return False
+        touching = index_value < self.pinch.enter or middle_value < self.pinch.middle_enter
+        if t_ms - self._last_scroll_exit_ms < self.scroll.post_exit_block_ms:
+            if touching:
+                self._held_since_scroll = True
+            return True
+        if self._held_since_scroll:
+            released = index_value >= self.pinch.exit and middle_value >= self.pinch.middle_exit
+            if not released:
+                return True
+            self._held_since_scroll = False
+        return False
+
     def _leave_scroll(self, t_ms, pointer) -> None:
         """Sortie du défilement : retour en ACTIF. Par défaut (freeze_cursor false) le curseur
         a suivi la main tout du long : aucun écart. Curseur figé (freeze_cursor true), en
         pointage absolu : l'écart entre le curseur figé et la main est gardé (mode absorb)
         puis résorbé par _move_cursor, ou annulé (jump)."""
         self.state = State.ACTIVE
-        self._last_scroll_exit_ms = t_ms  # fenêtre de débrayage (clutch_window_ms)
+        self._last_scroll_exit_ms = t_ms  # débrayage et blocage des pincements après
+        self._held_since_scroll = False
+        self._below_since_ms = None  # « main baissée » : repart de zéro à la sortie
         self.scroll_axis = ""
         self._posture_frames = 0
         self._scroll_exit_ms = None
@@ -541,6 +573,9 @@ class GestureStateMachine:
                        middle_value, events) -> None:
         """ACTIF : un contact accepté (par l'un des deux détecteurs) ouvre la décision."""
         self.hold_progress = 0.0
+        if self._blocked_after_scroll(t_ms, index_value, middle_value):
+            self.entry_block = "apres_defilement"
+            return
         # Hors zone, un pincement ne peut pas COMMENCER (main baissée, au repos).
         may_start = inside or not self.pinch.only_in_zone
         self.second_tap_candidate = self._is_second_tap_candidate(pointer, features,

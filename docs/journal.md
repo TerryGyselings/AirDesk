@@ -1198,3 +1198,46 @@ test réel montrait : épisodes mélangeant les deux sens).
 
 **Vérification** : `analyse_defilement.py` sur `2026-12-22_16-59-41.csv` redonne exactement
 le rejeu pavé tactile précédent (0 cran sur les négatifs, mêmes chiffres ligne par ligne).
+
+## 2026-12-22 (suite) — Défilement dans un tableur : glisser parasites, veille, gain horizontal
+
+Test réel dans un tableur (log `2026-12-22_17-46-38`). Le défilement marche ; trois
+problèmes.
+
+**1. Glisser parasites juste après un défilement.** 4 des 5 glisser de la séance démarraient
+77, 93, 109 et 266 ms après la sortie du défilement. La main était basse (wrist_y 0,77-0,88)
+et la distance pouce-majeur valait 0,11-0,26 : en relâchant la posture après un trait vers
+le bas, les doigts se replient vers le pouce, et la machine y voit un pincement à trois
+doigts.
+
+- Nouveau réglage `scroll.post_exit_block_ms: 400`. Pendant ce délai après une sortie,
+  aucun nouveau pincement n'est accepté (ni clic, ni clic droit, ni glisser), et le log
+  indique `entry_block = apres_defilement`.
+- Un pincement commencé pendant le délai et encore tenu après ne déclenche rien tant qu'il
+  n'a pas été relâché (doigts au-dessus des seuils de sortie) : pas de glisser différé.
+- Tests : les 4 épisodes sont extraits du log (`tests/real_sequences_scroll.py`) et rejoués
+  avec les réglages du projet. La machine sort du défilement au même instant que le log
+  (à 70 ms près). Sans le délai, elle **reproduit les glisser aux instants exacts du log**
+  (59 234, 91 561, 92 984 ms…) ; avec le délai, plus rien. S'y ajoutent un contact à
+  495 ms qui donne un clic normal, un contact pendant le délai refusé (et la raison
+  journalisée), et un pincement tenu au-delà du délai qui ne déclenche rien avant d'être
+  relâché.
+
+**2. Veille déclenchée par un trait vers le bas.** La main finissait en bas de l'image
+(wrist_y 0,93-0,97). Le délai `rest_ms` (500 ms) avait couru pendant le défilement, et la
+machine passait en veille 60 ms après la sortie (81 968 → 82 031 et 85 452 → 85 514 ms).
+
+- Pendant l'état DÉFILEMENT, le compteur « main baissée » ne tourne pas, et il repart de
+  zéro à la sortie : la veille ne peut arriver qu'après `rest_ms` entiers hors défilement.
+- Tests : les deux séquences du log (même sortie qu'enregistrée), plus un scénario main
+  baissée pendant tout le défilement puis veille au moins 500 ms après la sortie.
+
+**3. L'horizontal défilait moins vite que le vertical.** À trait égal, il y avait autant de
+crans (environ 20), mais dans un tableur un cran horizontal déplace moins de colonnes qu'un
+cran vertical de lignes.
+
+- Nouveau réglage `scroll.gain_horizontal: 9` (1,5 fois `gain`), validé ; `gain` reste celui
+  du vertical. Un test vérifie le rapport 1,5 à trait égal.
+
+Le rejeu v6 (`analyse_defilement.py`) est identique au précédent : aucun geste de cet
+enregistrement ne tombait dans les 400 ms suivant une sortie.

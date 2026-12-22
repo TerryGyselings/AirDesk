@@ -13,6 +13,12 @@ from real_sequences import (
     REAL_RELEASE,
     REAL_TAPS,
 )
+from real_sequences_scroll import (
+    LOWERED_SCROLL_EXITS,
+    LOWERED_SCROLLS,
+    PARASITIC_DRAG_EXITS,
+    PARASITIC_DRAGS,
+)
 
 from airdesk.config import (
     EngagementConfig,
@@ -1034,8 +1040,11 @@ def test_a_short_posture_glitch_does_not_exit_nor_jump():
     assert only(events, Scroll) == []
 
 
-def test_thumb_contact_exits_the_scroll_at_once_and_clicks_normally():
-    m = scroll_machine()
+def test_thumb_contact_exits_the_scroll_at_once():
+    """Le pouce touche l'index : sortie immédiate du défilement. Sans délai de blocage
+    (post_exit_block_ms 0), le contact donne aussitôt un clic normal ; avec le délai par
+    défaut, voir test_contact_during_the_block_is_refused_and_logged."""
+    m = scroll_machine(post_exit_block_ms=0)
     t = enter_scroll(m, activate(m))
     m.update(t, PINCH, P)  # le pouce touche l'index : sortie immédiate
     assert m.state == State.ACTIVE
@@ -1082,7 +1091,7 @@ def test_jump_mode_puts_the_cursor_on_the_hand_at_once():
 def test_pinned_click_after_a_scroll_lands_on_the_displayed_cursor():
     """Écart non résorbé : le clic part de la position AFFICHÉE du curseur (main + écart),
     pas de la main seule."""
-    m = scroll_machine(freeze_cursor=True, exit_grace_ms=0)
+    m = scroll_machine(freeze_cursor=True, exit_grace_ms=0, post_exit_block_ms=0)
     t = enter_scroll(m, activate(m))
     for i in range(1, 11):
         m.update(t, TWO, (0.5, 0.5 - 0.02 * i))
@@ -1197,3 +1206,152 @@ def test_cursor_follows_the_hand_during_the_scroll_by_default():
     assert m.state == State.ACTIVE
     assert only(events, MoveTo) == [MoveTo(*pin((0.5, 0.29)))]  # toujours sur la main
     assert m._offset == (0.0, 0.0)
+
+
+# --- Après un défilement : pas de pincement parasite, pas de veille anticipée ---------------
+# Séquences réelles du log 2026-12-22_17-46-38 (test dans un tableur).
+
+PROJECT = load_config(local_path=None)
+ASPECT = 640 / 480
+
+
+def real_features(values) -> HandFeatures:
+    thumb_index, thumb_middle, extensions, gap, _, _ = values
+    return replace(features(pinch_ratio=thumb_index, pinch_middle=thumb_middle,
+                            extensions=extensions),
+                   index_middle_gap=gap if gap is not None else 0.3)
+
+
+def replay_after_scroll(frames, pointer_from_wrist=False, **scroll_overrides):
+    """Réglages du projet ; activation et entrée en défilement simulées juste avant la
+    séquence réelle, puis les images du log. Renvoie (machine, événements (t, e), instants de
+    sortie du défilement, instant de la 1re veille)."""
+    scroll = replace(PROJECT.scroll, **scroll_overrides)
+    m = GestureStateMachine(PROJECT.engagement, PROJECT.pinch, PROJECT.fingers, ABSOLUTE,
+                            scroll=scroll)
+    t0 = frames[0][0]
+    t = t0 - 1200
+    while t < t0 - 600:
+        m.update(t, OPEN, P, 0.1)
+        t += 33
+    while t < t0:
+        m.update(t, TWO, P, 0.1, (0.6 * ASPECT, 0.5), 0.2)
+        t += 33
+    assert m.state == State.SCROLLING
+    events = []
+    exits = []
+    idle_at = None
+    previous = m.state
+    for t, values in frames:
+        if values is None:
+            step = m.update(t, None, None)
+        else:
+            wrist = values[4]
+            pointer = wrist if pointer_from_wrist else P
+            step = m.update(t, real_features(values), pointer, values[5],
+                            (wrist[0] * ASPECT, wrist[1]), 0.2)
+        for e in step:
+            events.append((t, e))
+        if previous == State.SCROLLING and m.state != State.SCROLLING:
+            exits.append(t)
+        if m.state == State.IDLE and idle_at is None:
+            idle_at = t
+        previous = m.state
+    return m, events, exits, idle_at
+
+
+def pinch_events(events):
+    found = []
+    for t, e in events:
+        if isinstance(e, (ClickAt, PressAt, Click, Press)):
+            found.append((t, e))
+    return found
+
+
+@pytest.mark.parametrize("index", [0, 1, 2, 3])
+def test_real_parasitic_drags_after_a_scroll_are_blocked(index):
+    """Les 4 glisser parasites du log (77 à 266 ms après la sortie du défilement, doigts qui
+    se replient vers le pouce en relâchant la posture) : plus rien avec
+    post_exit_block_ms 400 ; sans ce délai, la machine reproduit le glisser du log."""
+    frames = PARASITIC_DRAGS[index]
+    m, events, exits, _ = replay_after_scroll(frames)
+    assert exits and abs(exits[0] - PARASITIC_DRAG_EXITS[index]) <= 70  # même sortie
+    assert pinch_events(events) == []
+    _, old_events, _, _ = replay_after_scroll(frames, post_exit_block_ms=0)
+    assert any(isinstance(e, PressAt) for _, e in pinch_events(old_events))  # le bug
+
+
+def scroll_then(m, t, after):
+    """Défilement simulé, sortie main ouverte, puis les images `after` (liste de features,
+    une toutes les 33 ms à partir de la sortie). Renvoie (instant de sortie, événements)."""
+    t = enter_scroll(m, t)
+    m.update(t, OPEN, P, 0.1)
+    while m.state == State.SCROLLING:
+        t += 33
+        m.update(t, OPEN, P, 0.1)
+    exit_ms = t
+    events = []
+    for f in after:
+        t += 33
+        events += m.update(t, f, P, 0.1)
+    return exit_ms, events
+
+
+def test_contact_500_ms_after_the_scroll_is_a_normal_click():
+    m = scroll_machine(post_exit_block_ms=400)
+    _, events = scroll_then(m, activate(m), [OPEN] * 14 + [PINCH] * 3)  # contact à 495 ms
+    assert len(only(events, ClickAt)) == 1
+
+
+def test_contact_during_the_block_is_refused_and_logged():
+    m = scroll_machine(post_exit_block_ms=400)
+    _, events = scroll_then(m, activate(m), [OPEN] * 3 + [PINCH] * 3)  # contact à 132 ms
+    assert only(events, (ClickAt, PressAt)) == []
+    assert m.entry_block == "apres_defilement"
+
+
+def test_pinch_held_past_the_block_triggers_nothing_until_released():
+    """Contact pendant le délai, tenu au-delà : pas de glisser ni de clic différé ; après
+    l'avoir relâché, un nouveau pincement passe normalement."""
+    m = scroll_machine(post_exit_block_ms=400)
+    held = [features(pinch_ratio=0.10, pinch_middle=0.05,
+                     extensions=(1.1, 1.1, 0.3, 0.3))] * 25  # trois doigts tenus 825 ms
+    _, events = scroll_then(m, activate(m), [OPEN] * 2 + held)
+    assert only(events, (ClickAt, PressAt)) == []
+    _, events = run(m, 2000 + 33 * 40, [OPEN] * 3 + [PINCH] * 3)
+    assert len(only(events, ClickAt)) == 1
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_rest_timer_does_not_run_during_the_scroll(index):
+    """Trait vers le bas fini en bas de l'image (log : veille 60 ms après la sortie) : le
+    compteur « main baissée » ne tourne pas pendant le défilement et repart de zéro à la
+    sortie ; la veille n'arrive qu'après rest_ms entiers hors défilement."""
+    frames = LOWERED_SCROLLS[index]
+    _, _, exits, idle_at = replay_after_scroll(frames, pointer_from_wrist=True)
+    assert exits and abs(exits[0] - LOWERED_SCROLL_EXITS[index]) <= 70
+    if idle_at is not None:
+        assert idle_at - exits[0] >= PROJECT.engagement.rest_ms
+
+
+def test_lowered_hand_during_scroll_then_rest_ms_outside_goes_idle():
+    """Main en bas pendant tout le défilement, puis toujours en bas après : veille rest_ms
+    après la SORTIE, pas avant."""
+    engagement = EngagementConfig(hold_ms=300, lost_timeout_ms=1000, rest_ms=500)
+    m = GestureStateMachine(engagement, PinchConfig(), None, ABSOLUTE,
+                            scroll=ScrollConfig(exit_grace_ms=0))
+    t = activate(m)
+    t = enter_scroll(m, t)
+    low = (0.5, 0.95)
+    for _ in range(30):  # 1 s de défilement main baissée
+        m.update(t, TWO, low)
+        t += 33
+    assert m.state == State.SCROLLING
+    m.update(t, OPEN, low)
+    exit_ms = t
+    assert m.state == State.ACTIVE
+    while m.state == State.ACTIVE:
+        t += 33
+        m.update(t, OPEN, low)
+    assert m.state == State.IDLE
+    assert t - exit_ms >= 500
