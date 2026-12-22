@@ -2,15 +2,20 @@
 
 from airdesk.config import load_config
 from airdesk.gesture_analysis import Sample, add_closing_speeds
+from airdesk.interpretation.state_machine import Scroll
 from airdesk.scroll_analysis import (
+    CUE_REACTION_MS,
     DOWN,
     LEFT,
     UP,
     ScrollSample,
+    TakeReplay,
     base_label,
     expected_notch_sign,
+    follows_hand,
     posture_separations,
     replay_take,
+    score_notch,
     scroll_cue,
 )
 
@@ -37,11 +42,12 @@ def take(label, frames):
 
 
 def follow_cue(cue, seconds, ext=TWO_EXT, thumb=0.9, speed=0.1):
-    """La main suit le métronome (vertical) : y diminue quand on doit monter."""
+    """La main suit le métronome (vertical) avec le temps de réaction d'un utilisateur
+    (CUE_REACTION_MS) : y diminue quand on doit monter."""
     frames = []
     y = 0.5
     for i in range(int(seconds * 1000 / 33)):
-        c = scroll_cue(cue, i * 33)
+        c = scroll_cue(cue, max(0, i * 33 - CUE_REACTION_MS))
         posture = ext if c.expect_scroll else OPEN_EXT
         direction = c.direction if c.direction is not None else DOWN
         y += (-speed if direction == UP else speed) * 0.033
@@ -70,9 +76,11 @@ def test_vertical_scroll_take_has_the_right_axis_and_direction():
                     CFG.pinch, CFG.fingers, CFG.scroll)
     assert r.episodes == 1
     assert r.correct_axis > 0 and r.wrong_axis == 0
-    assert r.correct_direction > 5 * r.wrong_direction
+    assert r.hand_direction_ok > 0 and r.hand_direction_wrong == 0  # le contenu suit la main
+    assert r.cue_direction_ok > 5 * r.cue_direction_wrong
     assert r.unexpected == 0
-    assert r.first_notch_delays  # délai entrée en posture -> premier cran mesuré
+    assert r.first_entry_delay is not None  # délai posture -> premier cran (1re entrée)
+    assert r.later_entry_delays == []
     assert r.gestures == []
 
 
@@ -84,7 +92,9 @@ def test_clutch_return_strokes_do_not_scroll_back():
                     CFG.pinch, CFG.fingers, CFG.scroll)
     assert r.episodes >= 3
     assert r.unexpected == 0
-    assert r.wrong_direction == 0
+    assert r.hand_direction_wrong == 0
+    assert r.first_entry_delay is not None
+    assert len(r.later_entry_delays) == r.episodes - 1  # entrées suivantes à part
 
 
 def test_negatives_do_not_scroll():
@@ -119,3 +129,33 @@ def test_posture_separations_find_the_thumb_against_the_three_finger_drag():
     assert 0.1 < thumb.threshold() < 0.9
     others = by_key[("max(ext annulaire, ext auriculaire)", "trois_doigts_glisser")]
     assert others.proposal.margin < 0.05  # même posture des autres doigts : ne sépare pas
+
+
+def test_follows_hand_compares_the_notch_to_the_real_hand_movement():
+    """Sens naturel : main qui monte (y diminue) -> dy < 0 ; main vers la droite -> dx < 0."""
+    assert follows_hand(Scroll(0.0, -0.5), (0.0, -0.01), natural=True) is True
+    assert follows_hand(Scroll(0.0, 0.5), (0.0, -0.01), natural=True) is False
+    assert follows_hand(Scroll(-0.5, 0.0), (0.01, 0.0), natural=True) is True
+    assert follows_hand(Scroll(0.0, -0.5), (0.01, 0.0), natural=True) is None  # pas bougé
+    assert follows_hand(Scroll(0.0, 0.5), (0.0, -0.01), natural=False) is True
+
+
+def test_cue_comparison_is_shifted_by_the_reaction_time():
+    """À 1 100 ms, le métronome dit DESCENDS depuis 100 ms ; avec 300 ms de réaction, la main
+    doit encore monter : un cran « main qui monte » (dy < 0) est compté dans le bon sens."""
+    r = TakeReplay("defil_vertical", 0, 0.0, 0.0, [], 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, None, [])
+    assert CUE_REACTION_MS == 300
+    score_notch(r, Scroll(0.0, -1.0), "haut_bas", 1100, natural=True, hand_move=(0.0, -0.01))
+    assert r.cue_direction_ok == 1.0 and r.cue_direction_wrong == 0.0
+    assert r.hand_direction_ok == 1.0
+    assert r.correct_axis == 1
+
+
+def test_replay_with_the_one_euro_filter_like_the_live_app():
+    filter_cfg = CFG.filter.for_mode(CFG.pointer.mode)
+    r = replay_take("defil_vertical_main_droite", take("defil_vertical_main_droite",
+                                                       follow_cue("haut_bas", 4)),
+                    CFG.pinch, CFG.fingers, CFG.scroll, filter_cfg)
+    assert r.episodes == 1
+    assert r.hand_direction_wrong == 0
+    assert r.correct_axis > 0 and r.wrong_axis == 0

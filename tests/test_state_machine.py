@@ -1126,3 +1126,55 @@ def test_scroll_can_be_disabled():
     t = activate(m)
     run(m, t, [TWO] * 10)
     assert m.state == State.ACTIVE
+
+
+def run_speed(m, t, frames, speed, position=P):
+    for f in frames:
+        m.update(t, f, position, speed)
+        t += 33
+    return t
+
+
+def test_fast_wrist_prevents_entering_the_scroll():
+    """Pointage rapide main ouverte (v6) : annulaire et auriculaire à moitié repliés, la
+    posture passe, mais le poignet va à 3,8 tailles de main / s : pas de défilement."""
+    m = scroll_machine(max_entry_speed=1.2)
+    t = activate(m)
+    run_speed(m, t, [TWO] * 20, speed=3.8)
+    assert m.state == State.ACTIVE
+    assert m.scroll_posture == "mouvement"
+
+
+def test_slow_wrist_enters_the_scroll():
+    m = scroll_machine(max_entry_speed=1.2)
+    t = activate(m)
+    run_speed(m, t, [TWO] * 5, speed=0.6)
+    assert m.state == State.SCROLLING
+
+
+def test_one_fast_frame_restarts_the_posture_count():
+    """La vitesse doit rester sous le seuil pendant TOUTES les images comptées."""
+    m = scroll_machine(max_entry_speed=1.2)
+    t = activate(m)
+    t = run_speed(m, t, [TWO] * 4, speed=0.6)
+    t = run_speed(m, t, [TWO], speed=2.0)
+    t = run_speed(m, t, [TWO] * 4, speed=0.6)
+    assert m.state == State.ACTIVE
+    run_speed(m, t, [TWO], speed=0.6)
+    assert m.state == State.SCROLLING
+
+
+def test_clutch_window_allows_a_fast_return():
+    """Débrayage : sortie du défilement, retour rapide (poignet à 2,5), reprise : pas de
+    condition de vitesse pendant clutch_window_ms ; après, elle s'applique de nouveau."""
+    m = scroll_machine(max_entry_speed=1.2, clutch_window_ms=1500, exit_grace_ms=0)
+    t = activate(m)
+    t = run_speed(m, t, [TWO] * 5, speed=0.6)
+    assert m.state == State.SCROLLING
+    t = run_speed(m, t, [OPEN] * 3, speed=2.5)  # on lâche et on revient vite
+    assert m.state == State.ACTIVE
+    t = run_speed(m, t, [TWO] * 5, speed=2.5)  # reprise rapide, dans la fenêtre
+    assert m.state == State.SCROLLING
+    t = run_speed(m, t, [OPEN], speed=0.6)  # nouvelle sortie
+    t = run_speed(m, t + 2000, [TWO] * 10, speed=2.5)  # fenêtre passée : trop rapide
+    assert m.state == State.ACTIVE

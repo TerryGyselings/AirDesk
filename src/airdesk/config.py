@@ -111,24 +111,33 @@ class PinchConfig:
 @dataclass(frozen=True)
 class ScrollConfig:
     """Défilement à deux doigts (index et majeur tendus, comme sur un pavé tactile), voir
-    interpretation/scroll.py. Distances en tailles de main. Seuils PROVISOIRES du
-    2026-12-22, à régler avec le protocole v6 (scripts/analyse_defilement.py)."""
+    interpretation/scroll.py. Distances en tailles de main. Seuils réglés sur le protocole
+    v6 (2026-12-22, scripts/analyse_defilement.py ; chiffres dans config/gestures.yaml)."""
 
     enabled: bool = True
     # Posture : index et majeur tendus, annulaire et auriculaire repliés, pouce loin.
     min_finger_extension: float = 0.85
-    max_folded_extension: float = 0.65
-    min_thumb_distance: float = 0.70
-    max_thumb_closing_speed: float = 0.4  # un pouce qui approche = un pincement qui commence
+    max_folded_extension: float = 0.75
+    min_thumb_distance: float = 0.45
+    max_thumb_closing_speed: float = 1.0  # un pouce qui approche = un pincement qui commence
     max_index_middle_gap: float = 0.6
     enter_frames: int = 5  # images de posture stable avant d'entrer en défilement
     exit_grace_ms: float = 150  # posture quittée pendant ce temps : sortie
+    # Entrée seulement si la vitesse du poignet reste <= max_entry_speed (tailles de main / s)
+    # pendant les enter_frames images (0 = pas de condition) ; sauf pendant clutch_window_ms
+    # après une sortie de défilement (débrayage).
+    max_entry_speed: float = 1.2
+    clutch_window_ms: float = 1500
     # Mouvement : crans de molette par taille de main parcourue, sens naturel (le contenu
     # suit la main), axe verrouillé au-delà de axis_lock_distance, bande morte dead_zone.
     gain: float = 6.0
     natural: bool = True
-    axis_lock_distance: float = 0.15
+    axis_lock_distance: float = 0.10
     dead_zone: float = 0.02
+    # Changement d'axe en cours de défilement : sur le dernier parcours de axis_lock_distance,
+    # si le mouvement sur l'autre axe dépasse relock_ratio fois celui de l'axe verrouillé, on
+    # bascule. 0 = jamais de changement d'axe.
+    relock_ratio: float = 3.0
     # Curseur à la sortie : "absorb" (l'écart curseur-main se résorbe avec le mouvement de
     # la main, sans retard ni saut) ou "jump" (le curseur rejoint la main tout de suite).
     exit_cursor: str = "absorb"
@@ -138,13 +147,16 @@ class ScrollConfig:
         errors = []
         for name in ("min_finger_extension", "max_folded_extension", "min_thumb_distance",
                      "max_thumb_closing_speed", "max_index_middle_gap", "exit_grace_ms",
-                     "gain", "axis_lock_distance", "dead_zone"):
+                     "max_entry_speed", "clutch_window_ms", "gain", "axis_lock_distance",
+                     "dead_zone"):
             if getattr(self, name) < 0:
                 errors.append(f"scroll.{name} doit être positif ou nul")
         if self.enter_frames < 1:
             errors.append("scroll.enter_frames doit valoir au moins 1")
         if self.dead_zone >= self.axis_lock_distance and self.axis_lock_distance > 0:
             errors.append("scroll.dead_zone doit rester sous scroll.axis_lock_distance")
+        if self.relock_ratio != 0 and self.relock_ratio <= 1:
+            errors.append("scroll.relock_ratio doit valoir 0 (désactivé) ou plus de 1")
         if self.exit_cursor not in ("absorb", "jump"):
             errors.append(f"scroll.exit_cursor inconnu : '{self.exit_cursor}' "
                           "(choix : absorb, jump)")

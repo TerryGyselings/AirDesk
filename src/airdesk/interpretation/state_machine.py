@@ -202,6 +202,7 @@ class GestureStateMachine:
         self._scroll_tracker = ScrollTracker(scroll)
         self._posture_frames = 0
         self._scroll_exit_ms: float | None = None
+        self._last_scroll_exit_ms: float | None = None  # dernière sortie (débrayage)
         self._offset = (0.0, 0.0)
         self._prev_hand_target: tuple[float, float] | None = None
         self._contact_offset = (0.0, 0.0)  # écart au moment du contact (clics épinglés)
@@ -403,8 +404,9 @@ class GestureStateMachine:
             if self._update_scrolling(t_ms, features, block, index_value, middle_value,
                                       scroll_point, scroll_size, events):
                 return events  # curseur figé pendant le défilement
-            self._leave_scroll(pointer)
-        elif self.state == State.ACTIVE and self._scroll_entry(block, inside, scroll_point):
+            self._leave_scroll(t_ms, pointer)
+        elif self.state == State.ACTIVE and self._scroll_entry(t_ms, block, inside,
+                                                               scroll_point, wrist_speed):
             return events  # entrée en défilement : le curseur se fige ici
         elif self.state == State.ACTIVE:
             self._update_active(t_ms, features, pointer, wrist_speed, inside, index_value,
@@ -443,12 +445,27 @@ class GestureStateMachine:
 
     # --- Défilement ------------------------------------------------------------------------------
 
-    def _scroll_entry(self, block, inside, scroll_point) -> bool:
+    def _scroll_entry(self, t_ms, block, inside, scroll_point, wrist_speed) -> bool:
         """ACTIF : posture deux doigts stable `enter_frames` images, dans la zone, aucun
-        pincement en cours -> DÉFILEMENT. Renvoie True à l'image d'entrée."""
-        if block is not None or not self.scroll.enabled or not inside \
+        pincement en cours, poignet lent -> DÉFILEMENT. Renvoie True à l'image d'entrée.
+
+        Vitesse (2026-12-22, protocole v6) : en pointage rapide main ouverte, l'annulaire et
+        l'auriculaire se replient à moitié et la posture passe ; le poignet y va à 3,7-3,9
+        tailles de main / s, contre 0,4-0,8 en défilement lent. Il faut donc
+        wrist_speed <= max_entry_speed à CHAQUE image comptée (vitesse inconnue : pas de
+        refus). Sauf pendant clutch_window_ms après une sortie de défilement : le débrayage
+        (on lâche, on revient vite, on reprend) doit rester possible."""
+        too_fast = False
+        if self.scroll.max_entry_speed > 0 and wrist_speed is not None \
+                and wrist_speed > self.scroll.max_entry_speed:
+            clutching = (self._last_scroll_exit_ms is not None and
+                         t_ms - self._last_scroll_exit_ms <= self.scroll.clutch_window_ms)
+            too_fast = not clutching
+        if block is not None or too_fast or not self.scroll.enabled or not inside \
                 or self._index_pinch.pinched or self._middle_pinch.pinched:
             self._posture_frames = 0
+            if block is None and too_fast:
+                self.scroll_posture = "mouvement"  # posture vue, mais poignet trop rapide
             return False
         self._posture_frames += 1
         if self._posture_frames < self.scroll.enter_frames:
@@ -490,10 +507,11 @@ class GestureStateMachine:
             self.scroll_dy = dy
         return True
 
-    def _leave_scroll(self, pointer) -> None:
+    def _leave_scroll(self, t_ms, pointer) -> None:
         """Sortie du défilement : retour en ACTIF. En pointage absolu, l'écart entre le
         curseur figé et la main est gardé (mode absorb) puis résorbé par _move_cursor."""
         self.state = State.ACTIVE
+        self._last_scroll_exit_ms = t_ms  # fenêtre de débrayage (clutch_window_ms)
         self.scroll_axis = ""
         self._posture_frames = 0
         self._scroll_exit_ms = None

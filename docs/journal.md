@@ -1064,3 +1064,65 @@ Limites :
 - le point suivi est reconstitué à partir du poignet et des points normalisés (la taille de
   main enregistrée est en unités de l'image) ;
 - seuils provisoires, à fixer sur les données v6 avant le test réel.
+
+## 2026-12-22 (suite) — Défilement : seuils v6, vitesse d'entrée, changement d'axe
+
+Données : protocole v6, P01, main droite puis gauche (`data/datasets/2026-12-22_16-59-41.csv`).
+Changements prototypés par l'utilisateur sur ce fichier, puis implémentés et testés.
+
+**Seuils** (`scroll`) :
+
+| réglage | avant | après | raison (v6) |
+|---|---|---|---|
+| `min_thumb_distance` | 0,70 | 0,45 | main gauche de profil : pouce-index médiane 0,63, posture refusée 243 images sur 294 |
+| `max_folded_extension` | 0,65 | 0,75 | défilement lent main droite : annulaire et auriculaire médiane 0,70, refusé 70 % du temps ; repos de profil P5 0,90 |
+| `max_thumb_closing_speed` | 0,4 | 1,0 | bruit : 20 à 30 images refusées par séquence |
+| `axis_lock_distance` | 0,15 | 0,10 | premier cran plus tôt |
+
+**Vitesse d'entrée** (`max_entry_speed` 1,2 tailles de main/s, `clutch_window_ms` 1 500) :
+
+- en pointage rapide main ouverte, annulaire et auriculaire se replient à moitié (médiane
+  0,6) et la posture passe ; le poignet y va à 3,7-3,9, contre 0,4-0,8 en défilement lent ;
+- on n'entre que si `wrist_speed` ≤ 1,2 à chaque image comptée, sauf dans la fenêtre de
+  débrayage après une sortie. Si la posture est vue mais le poignet trop rapide, le log
+  indique `mouvement`.
+
+**Changement d'axe** (`relock_ratio` 3, 0 = désactivé) :
+
+- axe verrouillé : fenêtre glissante des derniers déplacements sur un parcours de
+  `axis_lock_distance` ;
+- si l'autre axe dépasse 3 fois l'axe verrouillé, on bascule, sans cran pour cette image ;
+- tests : basculement net ; pas de basculement sur un arc de 60°, sur du bruit, ni sur des
+  allers-retours dans le même axe.
+
+**Analyse** :
+
+- le point suivi passe par le même filtre 1€ que `app.py` ;
+- le « sens » est comparé au déplacement réel de la main sur la même image. La comparaison
+  au métronome est gardée à part, décalée de 300 ms (temps de réaction) ;
+- le délai du premier cran sépare la 1re entrée de chaque séquence des entrées suivantes.
+
+**Rejeu de la configuration finale** :
+
+- négatifs : **0 cran** ;
+- séquences vertical et horizontal, centre et profil : **1 968 crans sur 2 002 (98 %)** sur
+  le bon axe :
+  - centre : 100 % ;
+  - profil : 99 %, 92 % (horizontal profil, main droite, 243/264), 100 %, 96 % ;
+- `defil_lent` : 81 % (main droite) et 94 % (main gauche) sur le bon axe, dans les deux
+  axes ;
+- sens par rapport à la main : **100 %** partout. Par rapport au métronome : 36 à 99 % selon
+  les séquences. C'est le rythme suivi par l'utilisateur, pas le défilement ;
+- posture → premier cran : 1re entrée de séquence 714 ms en moyenne (P95 1 562), entrées
+  suivantes 248 ms (P95 468).
+
+**Points ouverts** (non corrigés, à décider) :
+
+- `debrayages_main_gauche` : **aucun défilement**. La posture est vue (160 images), mais le
+  poignet y va à 2,7 en médiane (traits de 0,6 s du métronome) : la condition de vitesse
+  bloque la PREMIÈRE entrée, et la fenêtre de débrayage ne s'ouvre qu'après une sortie. Les
+  2 glisser de cette séquence (et ceux de `debrayages_main_droite` et de
+  `ouverte_deux_doigts_main_gauche`) viennent d'un pouce rapproché pendant le débrayage.
+  D'où la consigne du README : débrayer main OUVERTE ;
+- `main_ouverte_rapide_main_droite` : 1 **clic** pendant le pointage rapide (pincement), ce
+  qui relève de la souris, pas du défilement.

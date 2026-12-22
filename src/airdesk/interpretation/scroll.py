@@ -66,6 +66,11 @@ class ScrollTracker:
     - Verrouillage d'axe : rien n'est émis tant que le déplacement depuis l'ancrage reste
       sous `axis_lock_distance` ; au-delà, l'axe dominant est verrouillé jusqu'au prochain
       `start`, et l'on compte à partir du point de verrouillage (pas de bond au démarrage).
+    - Changement d'axe (`relock_ratio`, 2026-12-22) : une fois l'axe verrouillé, on garde les
+      derniers déplacements sur un parcours de `axis_lock_distance`. Si le mouvement sur
+      l'autre axe y dépasse relock_ratio fois celui de l'axe verrouillé, on bascule (aucun
+      cran pour cette image), puis on vide la fenêtre. Un arc, du bruit ou un aller-retour
+      sur le même axe ne font pas basculer (voir tests/test_scroll.py).
     - Crans = déplacement sur l'axe (tailles de main) x `gain`, signe selon `natural`.
 
     Les points sont en unités homogènes (x multiplié par l'aspect, comme y), `size` est la
@@ -78,11 +83,14 @@ class ScrollTracker:
         self._anchor: tuple[float, float] | None = None
         self._filtered: tuple[float, float] | None = None
         self._last: tuple[float, float] | None = None  # position filtrée déjà convertie
+        # Derniers déplacements (|dx|, |dy|), en tailles de main, depuis le verrouillage.
+        self._recent: list[tuple[float, float]] = []
 
     def start(self, point: tuple[float, float], keep_axis: bool = False) -> None:
         self._anchor = point
         self._filtered = point
         self._last = point
+        self._recent = []
         if not keep_axis:
             self.axis = None
 
@@ -104,6 +112,8 @@ class ScrollTracker:
         move_x = (self._filtered[0] - self._last[0]) / size
         move_y = (self._filtered[1] - self._last[1]) / size
         self._last = self._filtered
+        if self._relock(move_x, move_y):
+            return (0.0, 0.0)  # basculement d'axe : pas de cran pour cette image
         sign = 1.0 if self.cfg.natural else -1.0
         if self.axis == AXIS_VERTICAL:
             # Image : y vers le bas. Main qui monte (move_y < 0), sens naturel : dy < 0.
@@ -111,6 +121,42 @@ class ScrollTracker:
         # Image en miroir : x vers la droite de l'utilisateur. Main vers la droite, sens
         # naturel : le contenu va à droite, on découvre la gauche : dx < 0.
         return (-sign * move_x * self.cfg.gain, 0.0)
+
+
+    def _relock(self, move_x: float, move_y: float) -> bool:
+        """Ajoute le déplacement à la fenêtre glissante et bascule d'axe si l'autre axe y
+        domine nettement. Renvoie True si l'axe vient de changer."""
+        if self.cfg.relock_ratio <= 0 or (move_x == 0 and move_y == 0):
+            return False
+        self._recent.append((abs(move_x), abs(move_y)))
+        # On ne garde que le dernier parcours de axis_lock_distance (au moins un déplacement).
+        window = self.cfg.axis_lock_distance
+        while len(self._recent) > 1 and path_length(self._recent[1:]) >= window:
+            self._recent.pop(0)
+        if path_length(self._recent) < self.cfg.axis_lock_distance:
+            return False  # pas encore assez de parcours pour juger
+        sum_x = 0.0
+        sum_y = 0.0
+        for dx, dy in self._recent:
+            sum_x += dx
+            sum_y += dy
+        if self.axis == AXIS_VERTICAL:
+            locked, other = sum_y, sum_x
+        else:
+            locked, other = sum_x, sum_y
+        if other <= self.cfg.relock_ratio * locked:
+            return False
+        self.axis = AXIS_HORIZONTAL if self.axis == AXIS_VERTICAL else AXIS_VERTICAL
+        self._recent = []
+        return True
+
+
+def path_length(moves: list[tuple[float, float]]) -> float:
+    """Longueur d'un parcours fait de déplacements (|dx|, |dy|)."""
+    total = 0.0
+    for dx, dy in moves:
+        total += math.hypot(dx, dy)
+    return total
 
 
 def dead_band(filtered: tuple[float, float], point: tuple[float, float],

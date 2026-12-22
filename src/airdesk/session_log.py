@@ -92,7 +92,9 @@ COLUMNS = (
         "pilot_side",  # main qui pilote : right / left (côté de l'utilisateur)
         "takeover",  # 1 : la main dominante vient de reprendre le contrôle
         # --- Défilement à deux doigts (2026-12-22) ---
-        "scroll_posture",  # "oui", ou la raison du refus de la posture (vide sans main)
+        # "oui", la raison du refus de la posture, ou "mouvement" (posture vue mais poignet
+        # trop rapide pour entrer) ; vide sans main
+        "scroll_posture",
         "scroll_dx",  # crans émis à cette image (x > 0 = droite)
         "scroll_dy",  # crans émis à cette image (y > 0 = haut)
         "scroll_axis",  # axe verrouillé : v, h, ou vide

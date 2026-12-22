@@ -5,9 +5,11 @@
 - Analyse d'un enregistrement v6 (scripts/analyse_defilement.py) :
   1. séparation de la posture, descripteur par descripteur (marge P5 / P95 et Youden,
      comme pour les règles précédentes ; gesture_analysis.propose_threshold) ;
-  2. rejeu de la VRAIE machine à états : épisodes de défilement, faux défilements et glisser
-     sur les négatifs, axe et sens corrects, délai entre l'entrée en posture et le premier
-     cran (effet de axis_lock_distance), crans « en arrière » pendant les débrayages (saut).
+  2. rejeu de la VRAIE machine à états, avec le même filtre 1€ que app.py sur le point
+     suivi : épisodes de défilement, faux défilements et glisser sur les négatifs, axe
+     correct, sens (par rapport à la main, et à part par rapport au métronome décalé du
+     temps de réaction), délai entre l'entrée en posture et le premier cran (1re entrée de
+     la séquence et entrées suivantes séparées), crans pendant les débrayages (saut).
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from pathlib import Path
 
 from airdesk.config import (
     EngagementConfig,
+    FilterConfig,
     FingersConfig,
     PinchConfig,
     PointerConfig,
@@ -26,6 +29,7 @@ from airdesk.config import (
 )
 from airdesk.gesture_analysis import Proposal, Sample, propose_threshold, read_dataset
 from airdesk.interpretation.state_machine import GestureStateMachine, Scroll, State
+from airdesk.perception.one_euro import PointFilter
 from airdesk.vocabulary_analysis import OPEN_HAND, features_from_sample, split_takes
 
 # --- Métronome des séquences ---------------------------------------------------------------
@@ -251,12 +255,24 @@ class TakeReplay:
     notches_x: float  # crans cumulés (signés)
     notches_y: float
     gestures: list[str]  # clics / glisser émis (faux gestes pendant un défilement)
-    correct_axis: int  # crans émis sur l'axe attendu (en valeur absolue)
+    correct_axis: int  # images avec cran sur l'axe attendu (métronome décalé)
     wrong_axis: int
-    correct_direction: float  # crans dans le bon sens
-    wrong_direction: float
+    # Sens comparé au déplacement RÉEL de la main sur la même image (le contenu suit-il la
+    # main ?) : crans dans le bon sens / dans le mauvais.
+    hand_direction_ok: float
+    hand_direction_wrong: float
+    # Sens comparé au métronome, décalé du temps de réaction (CUE_REACTION_MS) : mesure si
+    # l'utilisateur a suivi la consigne autant que le défilement lui-même.
+    cue_direction_ok: float
+    cue_direction_wrong: float
     unexpected: float  # crans émis quand aucun défilement n'est attendu (débrayage, négatif)
-    first_notch_delays: list[float]  # entrée en posture -> premier cran, par épisode
+    first_entry_delay: float | None  # 1re entrée de la séquence : posture -> premier cran
+    later_entry_delays: list[float]  # entrées suivantes (débrayages, reprises)
+
+
+# Temps de réaction à la consigne du métronome : environ 300 ms (ordre de grandeur du temps
+# de réaction visuel simple chez l'adulte).
+CUE_REACTION_MS = 300
 
 
 def expected_notch_sign(direction: str, natural: bool) -> tuple[str, float]:
@@ -271,14 +287,35 @@ def expected_notch_sign(direction: str, natural: bool) -> tuple[str, float]:
     return "x", -sign
 
 
+def follows_hand(event, hand_move: tuple[float, float], natural: bool) -> bool | None:
+    """Le cran va-t-il dans le sens du mouvement de la main sur cette image ? (None si la
+    main n'a pas bougé sur l'axe du cran.) Sens naturel : main qui monte (y diminue) ->
+    dy < 0 ; main vers la droite (x augmente) -> dx < 0."""
+    sign = 1.0 if natural else -1.0
+    if event.dy != 0:
+        if hand_move[1] == 0:
+            return None
+        return event.dy * hand_move[1] * sign > 0
+    if event.dx != 0:
+        if hand_move[0] == 0:
+            return None
+        return event.dx * hand_move[0] * sign < 0
+    return None
+
+
 def replay_take(label: str, take: list[ScrollSample], pinch: PinchConfig,
-                fingers: FingersConfig, scroll: ScrollConfig) -> TakeReplay:
+                fingers: FingersConfig, scroll: ScrollConfig,
+                filter_cfg: FilterConfig | None = None) -> TakeReplay:
     """Rejoue une prise : la machine (pointage relatif, point de pointage fixe) reçoit les
-    descripteurs et le point suivi reconstitué. Activation simulée au début."""
+    descripteurs, la vitesse du poignet et le point suivi reconstitué, filtré par le même
+    filtre 1€ que app.py (`filter_cfg` ; None = sans filtre). Activation simulée au début."""
     engagement = EngagementConfig(hold_ms=100, lost_timeout_ms=10**9, rest_ms=0,
                                   activate_in_zone=False)
     machine = GestureStateMachine(engagement, pinch, fingers, PointerConfig(mode="relative"),
                                   scroll=scroll)
+    point_filter = None
+    if filter_cfg is not None:
+        point_filter = PointFilter(filter_cfg.min_cutoff, filter_cfg.beta, filter_cfg.d_cutoff)
     base, _ = base_label(label)
     cue = POSITIVE_SEQUENCES.get(base) or MIXED_SEQUENCES.get(base)
     start = take[0].sample.t_in_sequence_ms if take else 0
@@ -286,21 +323,32 @@ def replay_take(label: str, take: list[ScrollSample], pinch: PinchConfig,
     while t < start:
         machine.update(t, OPEN_HAND, REPLAY_POINTER)
         t += 33
-    replay = TakeReplay(label, 0, 0.0, 0.0, [], 0, 0, 0.0, 0.0, 0.0, [])
+    replay = TakeReplay(label, 0, 0.0, 0.0, [], 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, None, [])
     posture_start = None
     episode_start = None
     first_notch_seen = False
     was_scrolling = False
+    previous_point = None
     for s in take:
         t = s.sample.t_in_sequence_ms
         if not s.sample.hand_present or s.point is None:
             machine.update(t, None, None)
             posture_start = None
+            previous_point = None
+            if point_filter is not None:
+                point_filter.reset()
             continue
+        point = s.point
+        if point_filter is not None:
+            point = point_filter(point[0], point[1], t / 1000.0)
+        hand_move = (0.0, 0.0)
+        if previous_point is not None:
+            hand_move = (point[0] - previous_point[0], point[1] - previous_point[1])
+        previous_point = point
         features = features_from_sample(s.sample)
         if s.index_middle_gap is not None:
             features = replace(features, index_middle_gap=s.index_middle_gap)
-        events = machine.update(t, features, REPLAY_POINTER, s.sample.wrist_speed, s.point,
+        events = machine.update(t, features, REPLAY_POINTER, s.sample.wrist_speed, point,
                                 s.size)
         if machine.scroll_posture == "oui":
             if posture_start is None:
@@ -321,20 +369,30 @@ def replay_take(label: str, take: list[ScrollSample], pinch: PinchConfig,
             replay.notches_x += event.dx
             replay.notches_y += event.dy
             if not first_notch_seen and episode_start is not None:
-                replay.first_notch_delays.append(t - episode_start)
+                delay = t - episode_start
+                if replay.episodes == 1:
+                    replay.first_entry_delay = delay
+                else:
+                    replay.later_entry_delays.append(delay)
                 first_notch_seen = True
-            score_notch(replay, event, cue, t, scroll.natural)
+            score_notch(replay, event, cue, t, scroll.natural, hand_move)
     return replay
 
 
-def score_notch(replay: TakeReplay, event, cue: str | None, t_ms: float,
-                natural: bool) -> None:
-    """Classe un cran émis : attendu ou non, bon axe, bon sens (selon le métronome)."""
+def score_notch(replay: TakeReplay, event, cue: str | None, t_ms: float, natural: bool,
+                hand_move: tuple[float, float] = (0.0, 0.0)) -> None:
+    """Classe un cran émis : attendu ou non (métronome décalé du temps de réaction), bon axe,
+    sens par rapport à la main (même image) et par rapport au métronome."""
     amount = abs(event.dx) + abs(event.dy)
+    follows = follows_hand(event, hand_move, natural)
+    if follows is True:
+        replay.hand_direction_ok += amount
+    elif follows is False:
+        replay.hand_direction_wrong += amount
     if cue is None:
         replay.unexpected += amount
         return
-    expected = scroll_cue(cue, t_ms)
+    expected = scroll_cue(cue, max(0.0, t_ms - CUE_REACTION_MS))
     if not expected.expect_scroll:
         replay.unexpected += amount
         return
@@ -349,14 +407,16 @@ def score_notch(replay: TakeReplay, event, cue: str | None, t_ms: float,
         axis, sign = expected_notch_sign(expected.direction, natural)
         value = event.dy if axis == "y" else event.dx
         if value * sign > 0:
-            replay.correct_direction += abs(value)
+            replay.cue_direction_ok += abs(value)
         elif value != 0:
-            replay.wrong_direction += abs(value)
+            replay.cue_direction_wrong += abs(value)
 
 
 def replay_all(samples: list[ScrollSample], pinch: PinchConfig, fingers: FingersConfig,
-               scroll: ScrollConfig) -> list[TakeReplay]:
-    """Rejoue toutes les prises de séquences connues du protocole v6."""
+               scroll: ScrollConfig, filter_cfg: FilterConfig | None = None
+               ) -> list[TakeReplay]:
+    """Rejoue toutes les prises de séquences connues du protocole v6 (filtre 1€ du point
+    suivi : `filter_cfg`, comme app.py)."""
     known = set(POSITIVE_SEQUENCES) | set(MIXED_SEQUENCES) | set(NEGATIVE_SEQUENCES)
     result = []
     plain = []
@@ -367,5 +427,5 @@ def replay_all(samples: list[ScrollSample], pinch: PinchConfig, fingers: Fingers
         scroll_take = samples[index:index + len(take)]
         index += len(take)
         if base_label(label)[0] in known:
-            result.append(replay_take(label, scroll_take, pinch, fingers, scroll))
+            result.append(replay_take(label, scroll_take, pinch, fingers, scroll, filter_cfg))
     return result

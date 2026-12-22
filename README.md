@@ -231,19 +231,26 @@ et la position de `click_max_ms`. Les durées sont calculées à partir de `pinc
 seuils `enter`/`exit` lus dans le `.json` du log, et non à partir des états de la machine,
 qui dépendent justement de `click_max_ms`.
 
-## Défilement à deux doigts (en cours de réglage)
+## Défilement à deux doigts
 
 Posture : **index et majeur tendus** (collés ou légèrement écartés), annulaire et
 auriculaire repliés, **pouce replié ou sur le côté, loin des deux doigts**. Le contenu suit
 la main (sens naturel, `scroll.natural`) ; l'axe (vertical ou horizontal) est choisi au
-premier mouvement net (`axis_lock_distance`) et gardé jusqu'à la sortie. On entre depuis
-l'état actif après `enter_frames` images de posture stable ; on sort en quittant la posture
-(`exit_grace_ms`) ou dès que le pouce touche l'index ou le majeur. Débrayage : quitter la
-posture, revenir, reprendre (sans saut). Le curseur est **figé** pendant le défilement ; à
+premier mouvement net (`axis_lock_distance`), et il change si la main part franchement dans
+l'autre direction (`relock_ratio`). On entre depuis l'état actif après `enter_frames`
+images de posture stable, **main lente** (`max_entry_speed` : une main ouverte qui pointe
+vite replie à moitié ses derniers doigts) ; on sort en quittant la posture
+(`exit_grace_ms`) ou dès que le pouce touche l'index ou le majeur.
+
+**Débrayage : ouvrir la main** (main OUVERTE), la ramener, reprendre la posture deux
+doigts. **Jamais en rapprochant le pouce** : pouce + index + majeur, c'est un pincement à
+trois doigts, donc un **glisser** (bouton enfoncé). Pendant `clutch_window_ms` (1,5 s)
+après une sortie, la condition de vitesse ne s'applique pas : on peut revenir vite. La
+reprise repart d'un nouveau point d'ancrage, sans saut. Le curseur est **figé** pendant le défilement ; à
 la sortie, l'écart avec la main se résorbe avec le mouvement de la main
 (`exit_cursor: absorb`, sans retard) ou le curseur la rejoint tout de suite (`jump`).
 Sous Windows, molette haute résolution (`SendInput`, fractions de cran) ; ailleurs, pynput
-par crans. Les seuils de `scroll:` sont **provisoires** : protocole v6.
+par crans. Les seuils de `scroll:` sont réglés sur le protocole v6 (journal du 2026-12-22).
 
 ```bash
 python scripts/record_gestures.py --participant P01 --protocol 6     # ~5 min, guidé
