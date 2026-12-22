@@ -76,7 +76,8 @@ def main() -> None:
                              f"(tailles de main / s, défaut {IMMOBILE_SPEED})")
     parser.add_argument("--rise-guard-px", type=float, default=RISE_GUARD_PX,
                         help="rejeu de release_rise : distance au point de contact (px) "
-                             "au-delà de laquelle il n'agit plus (≈ drag_threshold, défaut "
+                             "au-delà de laquelle il n'agit plus (≈ l'ancien drag_threshold, "
+                             "anciens logs du mode press, défaut "
                              f"{RISE_GUARD_PX:g})")
     parser.add_argument("--contact-speed", type=float, default=CONTACT_SPEED,
                         help="vitesse du poignet au contact au-delà de laquelle un pincement "
@@ -444,8 +445,10 @@ def print_long_press(rows) -> None:
 
 
 def print_press_episodes(rows) -> None:
-    """Mode press : déplacement de la main pendant les clics (pour régler drag_threshold) et
-    saut du curseur au début des glisser (compensé par drag_catchup_ms)."""
+    """ANCIENS logs du mode press (avant le 2026-12-22) : déplacement de la main pendant les
+    clics (réglage de l'ancien drag_threshold) et saut du curseur au début des glisser
+    (ancien drag_catchup_ms). Ces réglages n'existent plus ; section gardée pour relire les
+    anciens logs."""
     episodes = press_episodes(rows)
     if not episodes:
         return

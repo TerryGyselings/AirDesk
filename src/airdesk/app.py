@@ -256,7 +256,6 @@ def run(
                         entry_block=machine.entry_block,
                         tracker_hands=tracker_hands,
                         contact_ms=machine.event_contact_ms,
-                        anchor_distance=machine.anchor_distance,
                         pin_kind=machine.pin_kind,
                         pin_offset_px=pin_offset,
                         second_tap=machine.second_tap_candidate,

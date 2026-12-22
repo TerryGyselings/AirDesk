@@ -68,11 +68,11 @@ COLUMNS = (
         "closing_speed_3d",  # idem sur pinch_ratio_3d
         "entry_block",  # pourquoi un pincement ne peut pas commencer (vide : il le peut)
         "tracker_hands",  # nombre de mains demandé à MediaPipe pour l'image (1 ou 2)
-        # Instant du contact des doigts (entrée en pincement), rempli seulement sur l'image où
-        # le premier Press / Click de ce pincement est émis : latence = timestamp - contact.
+        # Instant du contact des doigts, rempli seulement sur l'image où le geste est émis
+        # (clic, clic droit, début de glisser, double-clic) : latence = timestamp - contact.
         "contact_ms",
-        # Mode press : distance de la main au point de contact (tailles de main) pendant l'appui
-        "anchor_distance",
+        # (Colonne anchor_distance supprimée le 2026-12-22 : elle servait à l'ancien glisser
+        # par déplacement, drag_threshold. Les anciens logs l'ont encore : log_analysis.py.)
         # Événement épinglé de l'image : click, click_snap (2e clic aimanté), double (appui
         # long), right, press (début de glisser). Anciens logs : press, release...
         "pin_kind",
@@ -230,7 +230,6 @@ class SessionLog:
         entry_block: str = "",
         tracker_hands: int | None = None,
         contact_ms: float | None = None,
-        anchor_distance: float | None = None,
         pin_kind: str = "",
         pin_offset_px: float | None = None,
         second_tap: bool = False,
@@ -266,7 +265,6 @@ class SessionLog:
         row.append(entry_block)
         row.append("" if tracker_hands is None else tracker_hands)
         row.append("" if contact_ms is None else int(contact_ms))
-        row.append(optional(anchor_distance, 3))
         row.append(pin_kind)
         row.append(optional(pin_offset_px, 1))
         row.append(1 if second_tap else "")

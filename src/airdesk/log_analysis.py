@@ -35,8 +35,8 @@ class Row:
     entry_block: str = ""  # pourquoi un pincement ne pouvait pas commencer ("" : il le pouvait)
     tracker_hands: int | None = None  # mains demandées à MediaPipe (1 ou 2)
     contact_ms: float | None = None  # contact des doigts, sur l'image du premier Press/Click
-    anchor_distance: float | None = None  # mode press : distance au point de contact
-    pin_kind: str = ""  # clic épinglé : press, press_snap, release, release_snap
+    anchor_distance: float | None = None  # ANCIENS logs (mode press) : distance au contact
+    pin_kind: str = ""  # click, click_snap, double, right, press (anciens : release...)
     pin_offset_px: float | None = None  # écart main -> point épinglé (px)
     closing_speed: float | None = None  # vitesse de fermeture des doigts (règles F / F3D)
     second_tap: bool | None = None  # candidat 2e tape (None : colonne absente du log)
@@ -286,7 +286,8 @@ def has_press(events: list[str]) -> bool:
 
 
 def has_release(events: list[str]) -> bool:
-    """Bouton relâché à cette image : Release, ou ReleaseAt (clic épinglé)."""
+    """Bouton relâché à cette image : Release, ou ReleaseAt (clic épinglé des anciens logs
+    du mode press ; depuis le 2026-12-22, un clic est un seul événement ClickAt)."""
     return "release" in events or "releaseat" in events
 
 

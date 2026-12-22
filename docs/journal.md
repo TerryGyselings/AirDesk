@@ -859,3 +859,43 @@ Erreurs restantes :
 
 Limite : un seul participant et une seule session. Il faut valider à l'usage (`--log`)
 avant de figer ces seuils.
+
+## 2026-12-22 (suite) — airdesk --log plantait à la première image
+
+Symptôme : `AttributeError: 'GestureStateMachine' object has no attribute
+'anchor_distance'` dans `app.py`, avec `--log`. Le test de fumée le confirme : sans
+`--log`, la boucle tournait. Cause : en réécrivant la machine, j'ai retiré
+`anchor_distance` (distance au point de contact, qui servait à l'ancien glisser par
+déplacement, `drag_threshold`), mais `app.py` le lisait encore pour l'écrire dans le log.
+
+Corrections :
+
+- `app.py` ne lit plus `anchor_distance` ; il n'a pas d'équivalent utile dans la nouvelle
+  machine, où le glisser est désigné par le geste et non par le déplacement ;
+- la colonne `anchor_distance` est retirée des nouveaux logs (`session_log.py`).
+  `log_analysis.py` sait encore la lire dans les anciens logs.
+
+**Recherche des autres restes de l'ancienne machine** dans `src/` et `scripts/` :
+
+- comparaison des attributs lus sur la machine et le sélecteur dans `app.py` avec ceux qui
+  existent : `anchor_distance` était le seul manquant ;
+- `drag_threshold`, `drag_catchup_ms`, `click_mode`, `ReleaseAt`, `State.PINCHING` : il n'en
+  reste que dans la relecture des anciens logs (`log_analysis.py`, sections « mode press »
+  de `analyse_log.py`) et dans la liste des réglages supprimés de `config.py`. Docstrings
+  précisées (« anciens logs ») ;
+- `click_max_ms` : toujours utilisé par l'analyse des jeux de données, volontairement.
+
+Nouveau test `tests/test_app.py`, qui exécute la vraie boucle `app.run` :
+
+- caméra et détecteur simulés, actionneur en `--dry-run` ;
+- fenêtre et API système neutralisées ;
+- avec et sans `--log`, main droite et `--hand left` ;
+- scénario : activation, pincements pouce-index, pouce-majeur et à trois doigts ;
+- il vérifie les actions simulées et les gestes du log, puis relance `analyse_log.py` sur ce
+  log.
+
+Il échouait sur l'ancien code (les deux cas avec `--log`).
+
+Leçon, comme pour `record_gestures.py` : après une réécriture de la machine, chaque
+programme qui la relie aux autres couches (app, scripts) doit avoir un test qui exécute sa
+boucle.

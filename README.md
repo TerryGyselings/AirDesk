@@ -200,9 +200,9 @@ python scripts/analyse_log.py      # analyse le log le plus récent
   émis, temps de traitement, **`entry_block`** (pourquoi un pincement ne peut pas commencer :
   `veille`, `hors_zone`, `ratio`, `paume`, `autres_doigts`...), **`tracker_hands`** (1 ou
   2 mains demandées à MediaPipe), **`contact_ms`** (instant du contact des doigts, sur
-  l'image du premier Press / Click), **`pin_kind`** et **`pin_offset_px`** (clic épinglé :
-  type et écart en pixels entre la main et le point épinglé) et **`anchor_distance`** (mode
-  press : distance de la main au point de contact). Depuis le 2026-12-22 : `pinch_middle`,
+  l'image du geste émis), **`pin_kind`** et **`pin_offset_px`** (clic épinglé : type et
+  écart en pixels entre la main et le point épinglé). Les anciens logs ont aussi
+  `anchor_distance` (ancien glisser par déplacement, supprimé). Depuis le 2026-12-22 : `pinch_middle`,
   `pinch_middle_3d`, `closing_speed_middle`, **`gesture`** (geste émis à l'image : clic,
   double-clic, clic droit, glisser), **`decision_ms`** (contact → geste), **`ambiguous`**
   (la décision a attendu), `pilot_side` et `takeover` (main qui pilote, reprise par la
