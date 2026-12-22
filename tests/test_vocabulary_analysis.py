@@ -4,6 +4,7 @@ from airdesk.config import FingersConfig, PinchConfig
 from airdesk.gesture_analysis import Sample, add_closing_speeds
 from airdesk.vocabulary_analysis import (
     EXPECT_INDEX,
+    EXPECT_MIDDLE,
     EXPECT_NONE,
     EXPECT_THREE,
     apply_variant,
@@ -58,6 +59,12 @@ def test_parse_label():
         ("index_repetes_gauche", "gauche", "gauche", EXPECT_INDEX)
     assert parse_label("trois_doigts_maintenu_main_droite").expected == EXPECT_THREE
     assert parse_label("pincements_repetes").hand == "droite"  # v4 : main droite
+    mirror = parse_label("majeur_repetes_droite_main_gauche")
+    assert (mirror.hand, mirror.position, mirror.expected) == ("gauche", "droite", EXPECT_MIDDLE)
+    assert mirror.profile  # main gauche qui vise la droite : de profil
+    assert parse_label("index_repetes_gauche_main_droite").profile
+    assert not parse_label("index_repetes_gauche_main_gauche").profile
+    assert not parse_label("index_repetes_main_gauche").profile
     assert parse_label("poing").expected == EXPECT_NONE
     assert parse_label("inconnu").expected is None
 

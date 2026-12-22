@@ -39,7 +39,7 @@ touchent le pouce, pas par la durée ni par le déplacement.
   2e doigt est « entre deux » (ni loin, ni en contact), AirDesk attend au plus
   `decide_frames` images (3) ; en cas de doute, c'est un **clic gauche, jamais un glisser**.
 - **Seuils du majeur PROVISOIRES et prudents** (`middle_enter` 0,10, `middle_far` 0,20,
-  `index_far` 0,20, `min_middle_closing_speed` 0,4) en attendant l'enregistrement v5 :
+  `index_far` 0,45, au-dessus de `enter`, `min_middle_closing_speed` 0,4) en attendant l'enregistrement v5 :
   main de profil, le majeur paraît collé au pouce. Voir « Jeux de données » ci-dessous.
 - `long_press_ms` doit dépasser le délai de double-clic du système (500 ms), sinon le clic
   du contact et le double-clic forment un triple-clic (avertissement au lancement).
@@ -226,11 +226,12 @@ qui dépendent justement de `click_max_ms`.
 ## Protocole v5 : les trois pincements (main droite et main gauche)
 
 ```bash
-python scripts/record_gestures.py --participant P01 --protocol 5     # ~4 min, guidé
+python scripts/record_gestures.py --participant P01 --protocol 5     # ~5 min, guidé
 python scripts/analyse_vocabulaire.py data/datasets/AAAA-MM-JJ_HH-MM-SS.csv
 ```
 
-9 séquences de 10 s par main (droite, pause pour changer de main, puis gauche) : pouce-index
+9 séquences de 10 s par main (droite, pause pour changer de main, puis gauche, avec 4
+séquences de plus où la main gauche vise la DROITE, son côté « profil ») : pouce-index
 répétés au centre et en visant la gauche, pouce-majeur idem, trois doigts répétés idem, trois
 doigts maintenus en déplaçant la main, poing, main au repos à gauche. `analyse_vocabulaire.py`
 affiche les distances et la vitesse de fermeture du majeur **au contact** avec les seuils

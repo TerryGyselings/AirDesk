@@ -237,7 +237,7 @@ class ContactThresholds:
     enter: float = 0.25  # index en contact sous ce seuil
     middle_enter: float = 0.10  # majeur en contact sous ce seuil
     middle_far: float = 0.20  # majeur nettement loin au-dessus
-    index_far: float = 0.20  # index nettement loin au-dessus
+    index_far: float = 0.45  # index nettement écarté au-dessus (doit dépasser enter)
 
 
 def classify_contact(

@@ -54,6 +54,11 @@ EXPECTED = {
     "trois_doigts_maintenu": EXPECT_THREE,
     "poing": EXPECT_NONE,
     "main_repos_profil_gauche": EXPECT_NONE,
+    # v5, main gauche visant la DROITE (miroir)
+    "index_repetes_droite": EXPECT_INDEX,
+    "majeur_repetes_droite": EXPECT_MIDDLE,
+    "trois_doigts_repetes_droite": EXPECT_THREE,
+    "main_repos_profil_droite": EXPECT_NONE,
     # v4 (main droite, index seul)
     "pincements_repetes": EXPECT_INDEX,
     "pincements_repetes_gauche": EXPECT_INDEX,
@@ -76,8 +81,16 @@ LOOSE_MIDDLE = 0.25  # majeur « proche » pour repérer un contact du majeur (a
 class LabelInfo:
     base: str  # étiquette sans le suffixe de main (ex. "index_repetes_gauche")
     hand: str  # "droite" / "gauche"
-    position: str  # "centre" / "gauche" (main tournée pour viser la gauche de l'écran)
+    position: str  # "centre", "gauche" ou "droite" (côté de l'écran visé, main tournée)
     expected: str | None  # geste attendu, None si l'étiquette n'est pas connue
+
+    @property
+    def profile(self) -> bool:
+        """Main de profil : la main droite qui vise la gauche, la main gauche qui vise la
+        droite (l'avant-bras pivote vers l'intérieur)."""
+        if self.hand == "droite":
+            return self.position == "gauche"
+        return self.position == "droite"
 
 
 def parse_label(label: str) -> LabelInfo:
@@ -92,6 +105,8 @@ def parse_label(label: str) -> LabelInfo:
     position = "centre"
     if "gauche" in base:
         position = "gauche"
+    elif "droite" in base:
+        position = "droite"
     return LabelInfo(base, hand, position, EXPECTED.get(base))
 
 
@@ -225,7 +240,7 @@ def confusion_matrix(samples: list[Sample], pinch: PinchConfig, fingers: Fingers
     ordered = []
     for expected in EXPECT_ORDER:
         for hand in ("droite", "gauche"):
-            for position in ("centre", "gauche"):
+            for position in ("centre", "gauche", "droite"):
                 if (expected, hand, position) in rows:
                     ordered.append(rows[(expected, hand, position)])
     return ordered
@@ -329,7 +344,7 @@ class ContactGroups:
     """Contacts regroupés par geste attendu."""
 
     index: list[ContactMoment]  # contacts pouce-index des séquences « index »
-    index_left: list[ContactMoment]  # idem, main tournée vers la gauche (profil)
+    index_profile: list[ContactMoment]  # idem, main de profil (voir LabelInfo.profile)
     middle: list[ContactMoment]  # contacts pouce-majeur des séquences « majeur »
     three: list[ContactMoment]  # contacts pouce-index des séquences « trois doigts »
 
@@ -342,8 +357,8 @@ def contact_groups(samples: list[Sample], enter: float, measure: str, window: in
         if info.expected == EXPECT_INDEX:
             found = contact_moments(take, "index", enter, measure, window)
             groups.index += found
-            if info.position == "gauche":
-                groups.index_left += found
+            if info.profile:
+                groups.index_profile += found
         elif info.expected == EXPECT_MIDDLE:
             groups.middle += contact_moments(take, "middle", enter, measure, window)
         elif info.expected == EXPECT_THREE:
@@ -357,7 +372,7 @@ class ThresholdProposals:
     middle_boundary: Proposal | None  # majeur loin (index) / proche (trois doigts)
     index_boundary: Proposal | None  # index loin (majeur) / proche (trois doigts)
     middle_closing: Proposal | None  # fermeture du majeur : trois doigts + majeur / index
-    middle_closing_left: Proposal | None  # idem contre les index visés à gauche (profil)
+    middle_closing_profile: Proposal | None  # idem contre les index de la main de profil
 
 
 def closing_values(moments: list[ContactMoment]) -> list[float]:
@@ -392,7 +407,8 @@ def propose_contact_thresholds(groups: ContactGroups, measure: str) -> Threshold
         middle_boundary=propose_threshold(far_middle, near_middle),
         index_boundary=propose_threshold(far_index, near_index),
         middle_closing=propose_threshold(closing_pos, closing_values(groups.index)),
-        middle_closing_left=propose_threshold(closing_pos, closing_values(groups.index_left)),
+        middle_closing_profile=propose_threshold(closing_pos,
+                                                 closing_values(groups.index_profile)),
     )
 
 

@@ -470,27 +470,27 @@ def test_no_grace_without_a_second_tap_candidate():
 # --- Trois pincements : discrimination et doigts libres ------------------------------------------
 
 
-CT = ContactThresholds(enter=0.25, middle_enter=0.10, middle_far=0.20, index_far=0.20)
+CT = ContactThresholds(enter=0.25, middle_enter=0.10, middle_far=0.20, index_far=0.45)
 
 
 @pytest.mark.parametrize("index, middle, expected", [
     (0.10, 0.05, GESTURE_THREE),
+    (0.22, 0.05, GESTURE_THREE),  # index en contact (< enter) : jamais un clic droit
     (0.10, 0.80, GESTURE_INDEX),
     (0.80, 0.05, GESTURE_MIDDLE),
     (0.10, 0.15, AMBIGUOUS),  # le majeur arrive peut-être
+    (0.30, 0.05, AMBIGUOUS),  # l'index arrive peut-être (entre enter et index_far)
     (0.80, 0.80, None),
 ])
 def test_classify_contact(index, middle, expected):
     assert classify_contact(index, middle, CT) == expected
 
 
-def test_index_far_margin_only_matters_above_enter():
-    """index_far n'a d'effet que s'il dépasse enter : l'index hors contact (>= enter) mais
-    pas « nettement loin » laisse un doute. Avec index_far 0,20 < enter 0,25 (seuils
-    provisoires), le majeur seul est décidé dès que l'index ne touche pas."""
-    wide = ContactThresholds(enter=0.25, middle_enter=0.10, middle_far=0.20, index_far=0.35)
-    assert classify_contact(0.30, 0.05, wide) == AMBIGUOUS
-    assert classify_contact(0.30, 0.05, CT) == GESTURE_MIDDLE
+def test_default_index_far_is_above_enter():
+    """Erreur corrigée le 2026-12-22 : index_far 0,20 < enter 0,25 faisait compter un index
+    en contact comme « loin » (clic droit au début d'un pincement à trois doigts)."""
+    defaults = ContactThresholds()
+    assert defaults.index_far > defaults.enter
 
 
 def decide(index_in, middle_in, index, middle, frames, closing_ok=True):
@@ -516,6 +516,13 @@ def test_decide_three_fingers_needs_the_middle_closing():
 def test_decide_middle_alone_and_nothing():
     assert decide(False, True, 0.8, 0.05, frames=2) == GESTURE_MIDDLE
     assert decide(False, True, 0.8, 0.05, frames=3, closing_ok=False) is None
+
+
+def test_decide_index_not_clearly_apart_waits_before_a_right_click():
+    """Majeur en contact, index à 0,30 (hors contact mais sous index_far 0,45) : il arrive
+    peut-être (trois doigts) ; on attend decide_frames images avant le clic droit."""
+    assert decide(False, True, 0.30, 0.05, frames=2) == AMBIGUOUS
+    assert decide(True, True, 0.22, 0.05, frames=3) == GESTURE_THREE  # l'index est arrivé
 
 
 def test_free_fingers_depend_on_the_gesture():

@@ -42,11 +42,14 @@ pinch:
   # SEUILS PROVISOIRES PRUDENTS (en attendant v5) : en cas de doute, clic gauche, jamais
   # trois doigts. Majeur en contact sous middle_enter ; « nettement loin » au-dessus de
   # middle_far (index seul décidé sans attendre) ; entre les deux : attente de decide_frames
-  # images, puis index. index_far : symétrique pour le clic droit.
+  # images, puis index. index_far : index « nettement écarté » pour un clic droit. Il doit
+  # rester AU-DESSUS de enter : sinon un index en contact compterait comme loin, et le début
+  # d'un pincement à trois doigts (majeur arrivé le premier) deviendrait un clic droit
+  # (erreur du 2026-12-22 avec 0,20, corrigée à 0,45).
   middle_enter: 0.10
   middle_exit: 0.40
   middle_far: 0.20
-  index_far: 0.20
+  index_far: 0.45
   # Trois doigts et clic droit exigent que le majeur se RAPPROCHE du pouce au contact
   # (baisse de la mesure par seconde, sur 200 ms, comme la règle F) : de profil, le majeur
   # est déjà à côté du pouce sans bouger. 0 = pas de condition.

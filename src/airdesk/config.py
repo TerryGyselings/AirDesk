@@ -72,7 +72,8 @@ class PinchConfig:
     middle_enter: float = 0.10  # majeur en contact sous ce seuil
     middle_exit: float = 0.40  # fin du clic droit au-dessus
     middle_far: float = 0.20  # majeur « nettement loin » au-dessus : index seul sans attendre
-    index_far: float = 0.20  # index « nettement loin » au-dessus : majeur seul sans attendre
+    # Index « nettement écarté » au-dessus : majeur seul sans attendre. Doit dépasser enter.
+    index_far: float = 0.45
     # Le majeur doit se RAPPROCHER du pouce au contact (baisse de la mesure par seconde, sur
     # 200 ms) pour « trois doigts » et « clic droit ». 0 = pas de condition.
     min_middle_closing_speed: float = 0.0

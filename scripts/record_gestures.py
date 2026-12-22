@@ -8,7 +8,8 @@ Usage (venv activé, depuis la racine du projet) :
 
 Une fenêtre guide l'utilisateur à travers des séquences de 10 s, chacune précédée d'un compte
 à rebours de 3 s. Protocole 5 (vocabulaire à trois pincements) : 9 séquences avec la main
-droite, une pause pour changer de main, puis les 9 mêmes avec la main gauche (--hands).
+droite, une pause pour changer de main, puis les 9 mêmes avec la main gauche, plus 4 en miroir
+où elle vise la DROITE de l'écran (son côté « profil ») ; --hands pour une seule main.
 Chaque image est enregistrée dans data/datasets/AAAA-MM-JJ_HH-MM-SS.csv
 avec son étiquette (la séquence en cours), tous les descripteurs et les 21 points de la main
 normalisés (relatifs au poignet, divisés par la taille de la main). Un .json à côté garde les
@@ -173,6 +174,35 @@ SEQUENCES_V5 = [
 ]
 
 
+# Main GAUCHE seulement : séquences en miroir, main placée pour viser la DROITE de l'écran.
+# C'est de ce côté qu'une main gauche pivote et passe de profil (comme la main droite qui
+# vise la gauche). Ajoutées après les séquences communes (2026-12-22).
+SEQUENCES_V5_LEFT_HAND_MIRROR = [
+    Sequence(
+        "index_repetes_droite",
+        ("Main placee pour viser la DROITE", "de l'ecran : POUCE-INDEX",
+         "a chaque PINCE !"),
+        cue="pince",
+    ),
+    Sequence(
+        "majeur_repetes_droite",
+        ("Main placee pour viser la DROITE :", "POUCE-MAJEUR a chaque PINCE !"),
+        cue="pince",
+    ),
+    Sequence(
+        "trois_doigts_repetes_droite",
+        ("Main placee pour viser la DROITE :", "POUCE + INDEX + MAJEUR",
+         "a chaque PINCE !"),
+        cue="pince",
+    ),
+    Sequence(
+        "main_repos_profil_droite",
+        ("Main au repos, placee a DROITE", "(comme pour viser la droite),",
+         "SANS pincer. Bouge un peu."),
+    ),
+]
+
+
 def protocol_sequences(protocol: int, hands: list[str]) -> list[tuple[str | None, Sequence]]:
     """Séquences à enregistrer, dans l'ordre : (main ou None, séquence). Protocole 5 : les
     séquences v5 pour chaque main de `hands`, étiquettes suffixées par la main."""
@@ -183,7 +213,10 @@ def protocol_sequences(protocol: int, hands: list[str]) -> list[tuple[str | None
         return result
     result = []
     for side in hands:
-        for seq in SEQUENCES_V5:
+        sequences = list(SEQUENCES_V5)
+        if side == "left":
+            sequences += SEQUENCES_V5_LEFT_HAND_MIRROR
+        for seq in sequences:
             label = f"{seq.label}_{HAND_LABELS[side]}"
             instructions = (f"[MAIN {HAND_NAMES[side]}]",) + seq.instructions
             result.append((side, Sequence(label, instructions, seq.cue)))

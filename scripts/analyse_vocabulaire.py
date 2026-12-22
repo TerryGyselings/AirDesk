@@ -88,8 +88,8 @@ def main() -> None:
     for measure, name in (("ratio", "2D"), ("ratio3d", "3D")):
         groups = contact_groups(samples, pinch.enter, measure, window)
         p = propose_contact_thresholds(groups, measure)
-        print(f" Mesure du majeur {name} : contacts index {len(groups.index)} (dont gauche "
-              f"{len(groups.index_left)}), majeur {len(groups.middle)}, trois doigts "
+        print(f" Mesure du majeur {name} : contacts index {len(groups.index)} (dont de profil "
+              f"{len(groups.index_profile)}), majeur {len(groups.middle)}, trois doigts "
               f"{len(groups.three)}")
         print(fmt_proposal("pouce-majeur (middle_enter < seuil < middle_far)",
                            p.middle_boundary, "index", "trois doigts"))
@@ -97,8 +97,8 @@ def main() -> None:
                            "trois doigts"))
         print(fmt_proposal("fermeture du majeur (min_middle_closing_speed)", p.middle_closing,
                            "majeur + trois doigts", "index"))
-        print(fmt_proposal("  idem contre les index visés à GAUCHE (profil)",
-                           p.middle_closing_left, "majeur + trois doigts", "index gauche"))
+        print(fmt_proposal("  idem contre les index de PROFIL (droite->gauche, gauche->droite)",
+                           p.middle_closing_profile, "majeur + trois doigts", "index profil"))
 
     # 2. Garde anti-poing des trois doigts
     rates = guard_rates(samples, pinch.enter, cfg.fingers.folded_below,
@@ -124,7 +124,7 @@ def main() -> None:
             continue
         summary = summarize_rows(rows)
         print(f"   {variant.name:<36} {summary}")
-    print("\nLecture : un clic gauche visé à gauche qui devient « glisser » est l'erreur la plus "
+    print("\nLecture : un clic gauche de profil qui devient « glisser » est l'erreur la plus "
           "grave ;\nen cas de doute, préférer les seuils qui gardent 0 glisser sur les lignes "
           "« index ».")
 

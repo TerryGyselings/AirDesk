@@ -352,6 +352,31 @@ def test_second_tap_too_late_is_not_snapped():
 # --- Clic droit : pincement pouce-majeur ----------------------------------------------------------
 
 
+def test_middle_in_contact_with_the_index_at_022_is_never_a_right_click():
+    """Majeur en contact, index à 0,22 (sous enter 0,25 : en contact lui aussi) : c'est un
+    glisser à trois doigts, pas un clic droit (erreur corrigée : index_far 0,20 -> 0,45)."""
+    m = new_machine(index_far=0.45)
+    t = activate(m)
+    _, events = run(m, t, [features(pinch_ratio=0.22, pinch_middle=0.05)] * 4)
+    assert [e for e in only(events, ClickAt) if e.button == "right"] == []
+    assert len(only(events, PressAt)) == 1
+
+
+def test_middle_first_then_index_arriving_is_a_drag_not_a_right_click():
+    """Début d'un pincement à trois doigts où le majeur touche le premier : l'index (0,35,
+    puis 0,30) n'est pas nettement écarté, la décision attend ; il arrive : glisser."""
+    m = new_machine(index_far=0.45)
+    t = activate(m)
+    frames = [
+        features(pinch_ratio=0.35, pinch_middle=0.05),
+        features(pinch_ratio=0.30, pinch_middle=0.05),
+        features(pinch_ratio=0.12, pinch_middle=0.05),
+    ]
+    _, events = run(m, t, frames)
+    assert only(events, ClickAt) == []
+    assert len(only(events, PressAt)) == 1
+
+
 def test_middle_pinch_is_a_right_click_at_the_contact_point():
     m = new_machine()
     t = activate(m)
@@ -589,6 +614,7 @@ def test_project_configuration_is_cautious_until_the_v5_data():
     assert pinch.middle_enter <= 0.10
     assert pinch.middle_far >= 0.20
     assert pinch.min_middle_closing_speed >= 0.4
+    assert pinch.index_far > pinch.enter  # sinon un index en contact compterait comme loin
 
 
 # --- Séquences réelles (logs du 2026-11-24 et 25, majeur supposé loin) -------------------------

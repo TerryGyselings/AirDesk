@@ -759,3 +759,19 @@ maintenant un clic immédiat, alors qu'avant un pincement bref sans Press ne fai
 
 **Ordre convenu** : enregistrement v5, puis analyse et seuils, et seulement ensuite le test
 de la souris.
+
+## 2026-12-22 (suite) — index_far corrigé, séquences miroir pour la main gauche
+
+- **`index_far` : 0,20 → 0,45.** À 0,20, sous `enter` (0,25), un index EN CONTACT comptait
+  comme « nettement loin ». Résultat : le début d'un pincement à trois doigts où le majeur
+  touche le premier devenait un clic droit. `index_far` doit dépasser `enter`. Entre les
+  deux (0,25-0,45), la décision attend `decide_frames` images que l'index arrive. Tests :
+  majeur en contact et index à 0,22 → trois doigts, jamais un clic droit ; index à 0,35
+  puis 0,30 puis 0,12 → glisser, aucun clic.
+- **Protocole v5, main gauche** : la main gauche passe de profil en visant la **DROITE** de
+  l'écran (miroir de la main droite qui vise la gauche). Pour la main gauche seulement, on
+  ajoute : `index_repetes_droite`, `majeur_repetes_droite`, `trois_doigts_repetes_droite`,
+  `main_repos_profil_droite`. Les séquences au centre (et à gauche) sont gardées. Cela fait
+  13 séquences pour la main gauche, 9 pour la droite. L'analyse reconnaît la position
+  « droite », et le groupe « de profil » (fermeture du majeur contre les index de profil)
+  prend, pour chaque main, son côté intérieur.
