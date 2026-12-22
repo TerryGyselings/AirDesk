@@ -348,15 +348,31 @@ def draw_overlay(image, hand, features, sequence, number, total, t_ms, duration_
     return image
 
 
-def run_phase(frames, tracker, cfg, aspect, sequence, number, total, duration_ms, writer):
-    """Affiche (et enregistre si `writer`) pendant `duration_ms`. False si l'utilisateur quitte."""
+def show_image(image) -> bool:
+    """Affiche l'image ; True si l'utilisateur demande l'arrêt (q ou Échap)."""
+    cv2.imshow(WINDOW_NAME, image)
+    key = cv2.waitKey(1) & 0xFF
+    return key in (ord("q"), 27)
+
+
+def run_phase(*, frames, tracker, cfg, aspect, sequence, number, total, duration_ms, writer,
+              display=show_image) -> bool:
+    """Affiche (et enregistre si `writer`) pendant `duration_ms`. False si l'utilisateur quitte.
+
+    Arguments par mot-clé seulement (`*`) : un appel avec des arguments dans le désordre
+    échoue tout de suite au lieu de mélanger les objets. `display(image)` renvoie True pour
+    arrêter (remplacé par une fonction muette dans les tests).
+    """
     start_ms = None
     previous = None  # (timestamp_ms, landmarks) de la dernière image avec main
+    # Vitesses de fermeture. ATTENTION au nom des variables : une boucle « for tracker in ... »
+    # sur ces objets écrasait le suivi de main `tracker` (bug du 2026-12-22 : après une image
+    # sans main, tracker.detect était appelé sur un ClosingSpeed).
     closing = ClosingSpeed()
     closing_3d = ClosingSpeed()
     closing_middle = ClosingSpeed()
     closing_middle_3d = ClosingSpeed()
-    trackers = [closing, closing_3d, closing_middle, closing_middle_3d]
+    closing_speeds = [closing, closing_3d, closing_middle, closing_middle_3d]
     for frame in frames:
         if start_ms is None:
             start_ms = frame.timestamp_ms
@@ -385,8 +401,8 @@ def run_phase(frames, tracker, cfg, aspect, sequence, number, total, duration_ms
                                                        features.pinch_middle_3d)
         else:
             previous = None  # après une perte de la main, les vitesses repartent de zéro
-            for tracker in trackers:
-                tracker.reset()
+            for speed_tracker in closing_speeds:
+                speed_tracker.reset()
         if writer is not None:
             writer.writerow(
                 dataset_row(sequence.label, t_ms, frame.timestamp_ms, hand, features, aspect,
@@ -398,9 +414,7 @@ def run_phase(frames, tracker, cfg, aspect, sequence, number, total, duration_ms
             frame.bgr, hand, features, sequence, number, total, t_ms, duration_ms,
             recording=writer is not None,
         )
-        cv2.imshow(WINDOW_NAME, image)
-        key = cv2.waitKey(1) & 0xFF
-        if key in (ord("q"), 27):
+        if display(image):
             return False
     return False  # le flux de la caméra s'est arrêté
 
@@ -409,8 +423,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Enregistrement guidé de gestes étiquetés.")
     parser.add_argument("--participant", default="P00",
                         help="code pseudonyme (ex. P01), jamais un nom (RGPD)")
-    parser.add_argument("--seconds", type=int, default=10, help="durée de chaque séquence")
-    parser.add_argument("--countdown", type=int, default=3, help="compte à rebours (s)")
+    parser.add_argument("--seconds", type=float, default=10, help="durée de chaque séquence (s)")
+    parser.add_argument("--countdown", type=float, default=3, help="compte à rebours (s)")
     parser.add_argument("--camera", type=int, default=None)
     parser.add_argument("--backend", default=None)
     parser.add_argument("--width", type=int, default=None)
@@ -439,68 +453,89 @@ def main() -> None:
     print(f"Ouverture de la caméra {camera_cfg.index}...")
     with Camera(camera_cfg.index, camera_cfg.width, camera_cfg.height, backend=backend) as cam, \
             HandTracker(max_hands=1) as tracker:
-        aspect = cam.info.width / cam.info.height
-        metadata = build_metadata(cfg, cam.info.summary())
-        metadata["dataset"] = {
-            "participant": args.participant,
-            "protocol_version": args.protocol,
-            "hands": hands if args.protocol == 5 else ["right"],
-            "seconds": args.seconds,
-            "countdown_s": args.countdown,
-            "metronome": "un PINCE ! par seconde dans les séquences à métronome ; un "
-                         "aller-retour toutes les 2 s pour va_et_vient_gauche",
-            "aspect": aspect,
-            "landmarks": "x,y,z relatifs au poignet, unités homogènes (x et z multipliés par "
-                         "aspect), divisés par la taille de main 2D",
-            "sequences": [],
-            "completed": [],
-        }
-        for _, seq in plan:
-            metadata["dataset"]["sequences"].append(
-                {"label": seq.label, "instructions": " ".join(seq.instructions),
-                 "cue": seq.cue}
-            )
-
-        DATASET_DIR.mkdir(parents=True, exist_ok=True)
-        stem = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        csv_path = DATASET_DIR / f"{stem}.csv"
-        json_path = DATASET_DIR / f"{stem}.json"
-        print(f"Enregistrement dans {csv_path}")
-        write_json(json_path, metadata)  # tout de suite, au cas où le script s'arrête en route
-
-        frames = cam.frames()
-        total = len(plan)
-        with open(csv_path, "w", encoding="utf-8", newline="", buffering=1) as f:
-            writer = csv.writer(f)
-            writer.writerow(dataset_columns())
-            previous_side = None
-            for number, (side, seq) in enumerate(plan, start=1):
-                if side is not None and previous_side is not None and side != previous_side:
-                    # Pause pour changer de main (rien n'est enregistré pendant la pause).
-                    pause = Sequence("changement_de_main",
-                                     (f"CHANGE DE MAIN : main {HAND_NAMES[side]}",
-                                      "L'autre main hors du champ."))
-                    if not run_phase(frames, tracker, cfg, aspect, pause, number, total,
-                                     HAND_CHANGE_MS, writer=None):
-                        break
-                previous_side = side
-                if not run_phase(frames, tracker, cfg, aspect, seq, number, total,
-                                 args.countdown * 1000, writer=None):
-                    break
-                if not run_phase(frames, tracker, cfg, aspect, seq, number, total,
-                                 args.seconds * 1000, writer=writer):
-                    break
-                metadata["dataset"]["completed"].append(seq.label)
-                print(f"  {number}/{total} {seq.label} : terminé")
-
-        # Réécrit à la fin pour y noter les séquences réellement terminées.
-        write_json(json_path, metadata)
-
+        csv_path, metadata = record_session(
+            cam=cam, tracker=tracker, cfg=cfg, plan=plan, participant=args.participant,
+            protocol=args.protocol, hands=hands, seconds=args.seconds,
+            countdown_s=args.countdown, dataset_dir=DATASET_DIR,
+        )
     cv2.destroyAllWindows()
     done = len(metadata["dataset"]["completed"])
     script = "analyse_vocabulaire.py" if args.protocol == 5 else "analyse_gestures.py"
-    print(f"{done}/{total} séquences enregistrées. Analyse : "
+    print(f"{done}/{len(plan)} séquences enregistrées. Analyse : "
           f"python scripts/{script} {csv_path.relative_to(PROJECT_ROOT)}")
+
+
+def record_session(*, cam, tracker, cfg, plan, participant: str, protocol: int,
+                   hands: list[str], seconds: float, countdown_s: float, dataset_dir: Path,
+                   pause_ms: float = HAND_CHANGE_MS, display=show_image,
+                   now: datetime | None = None) -> tuple[Path, dict]:
+    """Enregistre toutes les séquences de `plan` ; renvoie (chemin du CSV, métadonnées).
+
+    `cam` : caméra ouverte (`info` et `frames()`) ; `tracker` : suivi de main (`detect`).
+    Séparé de main() pour être testé avec une fausse caméra et un faux suivi
+    (tests/test_record_gestures.py).
+    """
+    aspect = cam.info.width / cam.info.height
+    metadata = build_metadata(cfg, cam.info.summary())
+    metadata["dataset"] = {
+        "participant": participant,
+        "protocol_version": protocol,
+        "hands": hands if protocol == 5 else ["right"],
+        "seconds": seconds,
+        "countdown_s": countdown_s,
+        "metronome": "un PINCE ! par seconde dans les séquences à métronome ; un "
+                     "aller-retour toutes les 2 s pour va_et_vient_gauche",
+        "aspect": aspect,
+        "landmarks": "x,y,z relatifs au poignet, unités homogènes (x et z multipliés par "
+                     "aspect), divisés par la taille de main 2D",
+        "sequences": [],
+        "completed": [],
+    }
+    for _, seq in plan:
+        metadata["dataset"]["sequences"].append(
+            {"label": seq.label, "instructions": " ".join(seq.instructions), "cue": seq.cue}
+        )
+
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+    if now is None:
+        now = datetime.now()
+    stem = now.strftime("%Y-%m-%d_%H-%M-%S")
+    csv_path = dataset_dir / f"{stem}.csv"
+    json_path = dataset_dir / f"{stem}.json"
+    print(f"Enregistrement dans {csv_path}")
+    write_json(json_path, metadata)  # tout de suite, au cas où le script s'arrête en route
+
+    frames = cam.frames()
+    total = len(plan)
+    with open(csv_path, "w", encoding="utf-8", newline="", buffering=1) as f:
+        writer = csv.writer(f)
+        writer.writerow(dataset_columns())
+        previous_side = None
+        for number, (side, seq) in enumerate(plan, start=1):
+            if side is not None and previous_side is not None and side != previous_side:
+                # Pause pour changer de main (rien n'est enregistré pendant la pause).
+                pause = Sequence("changement_de_main",
+                                 (f"CHANGE DE MAIN : main {HAND_NAMES[side]}",
+                                  "L'autre main hors du champ."))
+                if not run_phase(frames=frames, tracker=tracker, cfg=cfg, aspect=aspect,
+                                 sequence=pause, number=number, total=total,
+                                 duration_ms=pause_ms, writer=None, display=display):
+                    break
+            previous_side = side
+            if not run_phase(frames=frames, tracker=tracker, cfg=cfg, aspect=aspect,
+                             sequence=seq, number=number, total=total,
+                             duration_ms=countdown_s * 1000, writer=None, display=display):
+                break
+            if not run_phase(frames=frames, tracker=tracker, cfg=cfg, aspect=aspect,
+                             sequence=seq, number=number, total=total,
+                             duration_ms=seconds * 1000, writer=writer, display=display):
+                break
+            metadata["dataset"]["completed"].append(seq.label)
+            print(f"  {number}/{total} {seq.label} : terminé")
+
+    # Réécrit à la fin pour y noter les séquences réellement terminées.
+    write_json(json_path, metadata)
+    return csv_path, metadata
 
 
 if __name__ == "__main__":

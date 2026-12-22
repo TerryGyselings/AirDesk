@@ -775,3 +775,31 @@ de la souris.
   13 séquences pour la main gauche, 9 pour la droite. L'analyse reconnaît la position
   « droite », et le groupe « de profil » (fermeture du majeur contre les index de profil)
   prend, pour chaque main, son côté intérieur.
+
+## 2026-12-22 (suite) — record_gestures.py plantait au protocole 5
+
+Symptôme : `AttributeError: 'ClosingSpeed' object has no attribute 'detect'` dès le début
+du protocole 5. Cause : dans `run_phase`, la remise à zéro des vitesses de fermeture, ajoutée
+pour v5, s'écrivait `for tracker in trackers: tracker.reset()`. Cette boucle **écrasait la
+variable `tracker`** (le suivi de main) : à la première image sans main, `tracker` devenait
+un `ClosingSpeed`, et l'image suivante plantait. Ce n'était pas un décalage d'arguments.
+
+Corrections :
+
+- variable renommée (`speed_tracker`, liste `closing_speeds`) ;
+- `run_phase` n'accepte plus que des arguments par mot-clé (`*`) ;
+- la session d'enregistrement est sortie de `main()` dans `record_session()`, testable ;
+- `--seconds` et `--countdown` acceptent des décimales.
+
+Le test qui manquait, `tests/test_record_gestures.py`, exécute la vraie boucle du protocole
+5 (22 séquences) avec une fausse caméra et un faux suivi de main. Une image sur trois est
+sans main. Il vérifie :
+
+- le CSV : toutes les colonnes, sur chaque ligne ;
+- le JSON : les séquences terminées ;
+- la relecture du fichier par l'analyse.
+
+Remis volontairement, l'ancien bug fait échouer ce test.
+
+Leçon : chaque script d'acquisition doit avoir un test de fumée qui exécute sa boucle. Les
+tests unitaires de la logique ne couvrent pas le câblage du script.
