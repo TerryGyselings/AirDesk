@@ -899,3 +899,73 @@ Il échouait sur l'ancien code (les deux cas avec `--log`).
 Leçon, comme pour `record_gestures.py` : après une réécriture de la machine, chaque
 programme qui la relie aux autres couches (app, scripts) doit avoir un test qui exécute sa
 boucle.
+
+## 2026-12-22 (suite) — Reprise par la main dominante sans clignotement ; appui long à 450 ms
+
+Test `--dry-run` (log `2026-12-22_16-07-43`) : les quatre gestes marchent avec les deux
+mains. Deux problèmes.
+
+### 1. Clignotement après la reprise par la main droite
+
+Constaté à 47 125 et 63 016 ms (takeover = 1) : les deux mains restaient dans le champ, mais
+`TrackerModePolicy` repassait en mode 1 main dès que la main pilote était trouvée. En mode
+1 main, MediaPipe ne renvoie qu'une main, celle qu'il suivait : la gauche, refusée
+(`hand_present` = 0). Trois images plus tard (`search_after_lost_frames`), retour en mode
+2 mains, la droite retrouvée, puis mode 1 main… Le cycle était régulier pendant 10 s
+(1 image avec la main, 3 sans) : à l'écran, ça clignote.
+
+Nouvelles règles :
+
+- mode 2 mains dès qu'une main non pilote a été vue à l'image précédente (en mode 1 main,
+  c'est la mauvaise main ; en mode 2 mains, deux mains sont dans le champ), sans attendre
+  `search_after_lost_frames` ;
+- retour en mode 1 main seulement après `two_hands_hold_ms` sans deuxième main ;
+- au plus une bascule par `two_hands_hold_ms`. Interprétation retenue : la montée en mode
+  2 mains n'attend jamais (c'est le sens sûr, qui ne coûte que du calcul), seule la descente
+  est limitée. Un aller-retour 1 → 2 → 1 dure donc au moins `two_hands_hold_ms` ;
+- conséquence assumée : deux mains durablement dans le champ = mode 2 mains (≈ 10 ms de
+  plus par image).
+
+Tests :
+
+- rejeu du scénario du log avec un faux MediaPipe qui, en mode 1 main, renvoie la main qu'il
+  suivait : la droite pilote à chaque image après la reprise. L'ancienne politique y
+  laissait des trous ;
+- même scénario ajouté au test de fumée `test_app.py` : vraie boucle, log relu ;
+- tests unitaires : deux mains visibles → 2 mains ; mauvaise main → 2 mains tout de suite ;
+  pas d'oscillation plus rapide que `two_hands_hold_ms`.
+
+Deux anciens tests (« la main pilote trouvée à côté de l'autre → 1 main », « retour en
+1 main dès la main retrouvée ») contredisaient les nouvelles règles. Ils sont remplacés.
+
+### 2. Double-clic par appui long : 700 → 450 ms
+
+Log du test : clics brefs de 92 à 250 ms, pincements tenus de 1 000 ms ou plus. 700 ms
+faisait attendre.
+
+Défaut trouvé dans l'émission : l'appui long envoyait toujours DEUX clics
+(`ClickAt(count=2)`), en plus du clic du contact. À 450 ms, Windows aurait vu trois clics en
+moins de 500 ms : un triple-clic (une ligne sélectionnée dans un éditeur).
+
+Désormais (`_update_long_press`) :
+
+- moins de `system_double_click_ms` depuis le clic du contact → UN clic, au même point
+  épinglé, qui complète le double-clic ;
+- au-delà → deux clics ;
+- si le clic du contact était déjà le 2e d'un double-clic par deux tapes (aimanté) → rien
+  (sinon triple-clic).
+
+Le délai système (`GetDoubleClickTime` sous Windows, 500 ms ailleurs) est lu une fois par
+`app.py` au démarrage, passé à la machine, et affiché : « Double-clic par appui long : 450 ms
+(délai de double-clic du système : 500 ms -> 1 clic de complément après celui du
+contact) ».
+
+Tests :
+
+- 450 ms tenus avec un délai système de 500 ms → clic à 33 ms, puis 1 clic à 462 ms ;
+- délai système de 300 ms → 2 clics ;
+- après une double tape aimantée → rien de plus.
+
+Les rejeux des logs de novembre désactivent l'appui long par défaut : ils testent la
+séparation des tapes. Sans `release_rise`, des tapes fusionnées de plus de 450 ms y
+ajouteraient un clic de complément ; en service, `release_rise` les sépare.

@@ -189,18 +189,31 @@ class TrackerModePolicy:
     """Nombre de mains à demander à MediaPipe pour l'image suivante (1 ou 2).
 
     Chercher 2 mains coûte cher : MediaPipe relance la détection de paume à chaque image
-    (19 ms contre 9 avec une main suivie, 11 sur un champ vide ; log 2026-11-24_18-43-22, où
-    435 images sur 479 en mode 2 mains étaient en veille SANS AUCUNE main visible). On ne
-    cherche donc 2 mains que lorsque c'est utile pour trouver la main pilote :
-    - en veille, seulement si une main NON pilote est visible (le modèle 1 main a pu
-      s'accrocher à la main gauche) : 2 mains pendant `two_hands_hold_ms`, pour trouver la
-      main pilote à côté d'elle ; champ vide ou main pilote trouvée : 1 main ;
-    - une fois actif, seulement après `search_after_lost_frames` images d'affilée sans main
-      pilote (une perte d'une ou deux images se rattrape en 1 main) ;
-    - l'autre main pilote (ou est observée) parce que la dominante est absente : 2 mains, pour
-      voir revenir la dominante (environ 10 ms de plus par image, seulement dans ce cas) ;
-    - `track_support` (suivre la main d'appoint) : toujours 2 mains ;
-    - `preferred: any` : toute main est pilote, 1 main suffit en veille.
+    (19 ms contre 9 avec une main suivie ; log 2026-11-24_18-43-22). Mais en mode 1 main,
+    MediaPipe ne renvoie qu'UNE main, souvent celle qu'il suivait déjà : si ce n'est pas la
+    main pilote, la main pilote devient invisible.
+
+    Bug constaté le 2026-12-22 (log 16-07-43, 47 125 et 63 016 ms) : après la reprise par la
+    main droite, les deux mains restaient dans le champ ; le suivi repassait en mode 1 main,
+    MediaPipe renvoyait la gauche (refusée), 3 images sans main pilote, retour en mode
+    2 mains, la droite retrouvée, mode 1 main... Cycle régulier pendant 10 s : à l'écran,
+    ça clignote. Règles depuis :
+
+    - mode 2 mains dès qu'une raison existe, sans attendre :
+      * une main NON pilote a été vue à l'image précédente (en mode 1 main : MediaPipe suit
+        la mauvaise main ; en mode 2 mains : deux mains dans le champ) ;
+      * l'autre main pilote ou est observée (dominante absente) : pour voir revenir la
+        dominante ;
+      * une fois actif, `search_after_lost_frames` images d'affilée sans main pilote ;
+      * `track_support` : toujours ;
+    - retour en mode 1 main seulement après `two_hands_hold_ms` SANS voir de deuxième main,
+      et au plus une fois par `two_hands_hold_ms` (pas d'oscillation 1 <-> 2 plus rapide).
+      Le passage en mode 2 mains, lui, n'attend jamais : c'est le sens sûr (il ne coûte que
+      du temps de calcul) ;
+    - `preferred: any` : toute main est pilote, une autre main n'est pas une raison.
+
+    Conséquence assumée : deux mains durablement dans le champ = mode 2 mains (≈ 10 ms de
+    plus par image), plutôt qu'une main pilote qui disparaît.
     """
 
     def __init__(self, preferred: str = "right", track_support: bool = False,
@@ -210,28 +223,42 @@ class TrackerModePolicy:
         self.two_hands_hold_ms = two_hands_hold_ms
         self.search_after_lost_frames = search_after_lost_frames
         self._lost_frames = 0  # images d'affilée sans main pilote
-        self._two_until_ms: float | None = None  # 2 mains jusqu'à cet instant (veille)
+        self._mode = 1  # mode demandé à l'image précédente
+        self._switch_ms: float | None = None  # instant de la dernière bascule de mode
+        self._other_seen_ms: float | None = None  # dernière fois qu'une 2e main a été vue
 
     def hands_to_search(self, t_ms: float, idle: bool, pilot_found: bool,
                         other_hand_seen: bool, backup_pilot: bool = False) -> int:
-        """`pilot_found`, `other_hand_seen` et `backup_pilot` (l'autre main pilote, voir
-        HandSelector.backup_piloting) décrivent l'image PRÉCÉDENTE."""
-        if self.track_support or backup_pilot:
-            return 2
+        """`pilot_found` (main pilote trouvée), `other_hand_seen` (une main non pilote
+        détectée) et `backup_pilot` (l'autre main pilote, voir HandSelector.backup_piloting)
+        décrivent l'image PRÉCÉDENTE."""
         if pilot_found:
             self._lost_frames = 0
         else:
             self._lost_frames += 1
-        # Une autre main SANS la main pilote : le modèle 1 main s'est peut-être accroché à
-        # elle ; on cherche 2 mains un moment. Si la main pilote est là, 1 main suffit.
-        if other_hand_seen and not pilot_found and self.preferred != "any":
-            self._two_until_ms = t_ms + self.two_hands_hold_ms
-        if idle:
-            if self.preferred == "any":
-                return 1
-            if self._two_until_ms is not None and t_ms < self._two_until_ms:
-                return 2
+        if other_hand_seen and self.preferred != "any":
+            self._other_seen_ms = t_ms
+        mode = self._choose_mode(t_ms, idle, other_hand_seen, backup_pilot)
+        if mode != self._mode:
+            self._switch_ms = t_ms
+            self._mode = mode
+        return mode
+
+    def _choose_mode(self, t_ms, idle, other_hand_seen, backup_pilot) -> int:
+        if self.track_support or backup_pilot:
+            return 2
+        if other_hand_seen and self.preferred != "any":
+            return 2  # la main pilote peut être cachée par l'autre en mode 1 main
+        if not idle and self._lost_frames >= self.search_after_lost_frames:
+            return 2
+        if self._mode == 1:
             return 1
-        if self._lost_frames >= self.search_after_lost_frames:
+        # En mode 2 mains sans raison d'y rester : retour en 1 main seulement après
+        # two_hands_hold_ms sans deuxième main, et pas plus d'une bascule par two_hands_hold_ms.
+        other_recent = (self._other_seen_ms is not None
+                        and t_ms - self._other_seen_ms < self.two_hands_hold_ms)
+        if other_recent:
+            return 2
+        if self._switch_ms is not None and t_ms - self._switch_ms < self.two_hands_hold_ms:
             return 2
         return 1

@@ -256,15 +256,6 @@ def test_idle_with_the_other_hand_searches_two_hands_for_a_while():
     assert policy.hands_to_search(1000, True, pilot_found=True, other_hand_seen=False) == 1
 
 
-def test_active_searches_two_hands_only_after_three_lost_frames():
-    policy = TrackerModePolicy("right", search_after_lost_frames=3)
-    assert policy.hands_to_search(0, False, pilot_found=True, other_hand_seen=False) == 1
-    assert policy.hands_to_search(33, False, pilot_found=False, other_hand_seen=False) == 1
-    assert policy.hands_to_search(66, False, pilot_found=False, other_hand_seen=False) == 1
-    assert policy.hands_to_search(99, False, pilot_found=False, other_hand_seen=False) == 2
-    assert policy.hands_to_search(132, False, pilot_found=True, other_hand_seen=False) == 1
-
-
 def test_track_support_always_searches_two_hands():
     policy = TrackerModePolicy("right", track_support=True)
     assert policy.hands_to_search(0, True, False, False) == 2
@@ -276,12 +267,6 @@ def test_any_hand_can_pilot_so_one_hand_is_enough_when_idle():
     assert policy.hands_to_search(0, True, pilot_found=False, other_hand_seen=True) == 1
 
 
-def test_idle_with_the_pilot_found_searches_one_hand_even_beside_the_other():
-    """Les deux mains visibles et la main pilote trouvée : inutile de chercher 2 mains."""
-    policy = TrackerModePolicy("right")
-    assert policy.hands_to_search(0, True, pilot_found=True, other_hand_seen=True) == 1
-
-
 def test_backup_pilot_searches_two_hands_to_see_the_dominant_return():
     """L'autre main pilote : 2 mains à chaque image (~10 ms de plus), sinon le modèle 1 main
     resterait accroché à elle et ne verrait jamais revenir la main dominante."""
@@ -290,3 +275,116 @@ def test_backup_pilot_searches_two_hands_to_see_the_dominant_return():
                                   backup_pilot=True) == 2
     assert policy.hands_to_search(33, True, pilot_found=True, other_hand_seen=False,
                                   backup_pilot=True) == 2
+
+
+def test_active_searches_two_hands_after_three_lost_frames_then_keeps_them_a_while():
+    """3 images sans main pilote : 2 mains. Retour en 1 main seulement après
+    two_hands_hold_ms (une bascule au plus par two_hands_hold_ms)."""
+    policy = TrackerModePolicy("right", two_hands_hold_ms=1000, search_after_lost_frames=3)
+    assert policy.hands_to_search(0, False, pilot_found=True, other_hand_seen=False) == 1
+    assert policy.hands_to_search(33, False, pilot_found=False, other_hand_seen=False) == 1
+    assert policy.hands_to_search(66, False, pilot_found=False, other_hand_seen=False) == 1
+    assert policy.hands_to_search(99, False, pilot_found=False, other_hand_seen=False) == 2
+    assert policy.hands_to_search(132, False, pilot_found=True, other_hand_seen=False) == 2
+    assert policy.hands_to_search(1050, False, pilot_found=True, other_hand_seen=False) == 2
+    assert policy.hands_to_search(1100, False, pilot_found=True, other_hand_seen=False) == 1
+
+
+def test_two_hands_in_the_field_keep_the_two_hand_mode():
+    """Dernière image en mode 2 mains avec deux mains : on y reste ; retour en 1 main après
+    two_hands_hold_ms SANS deuxième main."""
+    policy = TrackerModePolicy("right", two_hands_hold_ms=1000)
+    assert policy.hands_to_search(0, False, pilot_found=False, other_hand_seen=True) == 2
+    for t in range(33, 3000, 33):  # les deux mains restent visibles 3 s
+        assert policy.hands_to_search(t, False, pilot_found=True, other_hand_seen=True) == 2
+    assert policy.hands_to_search(3500, False, pilot_found=True, other_hand_seen=False) == 2
+    assert policy.hands_to_search(4000, False, pilot_found=True, other_hand_seen=False) == 1
+
+
+def test_wrong_hand_in_one_hand_mode_switches_to_two_hands_at_once():
+    """En mode 1 main, MediaPipe renvoie la main qui ne pilote pas : 2 mains dès l'image
+    suivante, sans attendre search_after_lost_frames."""
+    policy = TrackerModePolicy("right", search_after_lost_frames=3)
+    assert policy.hands_to_search(0, False, pilot_found=True, other_hand_seen=False) == 1
+    assert policy.hands_to_search(33, False, pilot_found=False, other_hand_seen=True) == 2
+
+
+def test_no_one_two_oscillation_faster_than_the_hold():
+    """Main pilote seule, perdue par moments : au plus un retour en 1 main par seconde."""
+    policy = TrackerModePolicy("right", two_hands_hold_ms=1000, search_after_lost_frames=3)
+    modes = []
+    for i in range(120):  # 4 s : 3 images sans main pilote sur 4
+        found = i % 4 == 0
+        modes.append(policy.hands_to_search(i * 33, False, pilot_found=found,
+                                            other_hand_seen=False))
+    switches_to_one = 0
+    for i in range(1, len(modes)):
+        if modes[i - 1] == 2 and modes[i] == 1:
+            switches_to_one += 1
+    assert switches_to_one <= 4
+
+
+# --- Rejeu du log 2026-12-22_16-07-43 : reprise par la main droite, deux mains visibles --------
+
+
+class FakeMediaPipe:
+    """Comme MediaPipe : en mode 2 mains, toutes les mains du champ ; en mode 1 main, une
+    seule, celle qu'il suivait (la première vue), même si ce n'est pas la main pilote."""
+
+    def __init__(self):
+        self.tracked = None
+
+    def detect(self, scene, max_hands):
+        if max_hands == 2 or len(scene) <= 1:
+            if scene and self.tracked not in [c.side for c in scene]:
+                self.tracked = scene[0].side
+            return list(scene)
+        for c in scene:
+            if c.side == self.tracked:
+                return [c]
+        self.tracked = scene[0].side
+        return [scene[0]]
+
+
+def test_dominant_takeover_with_both_hands_visible_has_no_hole():
+    """La gauche pilote (droite absente), la droite entre ouverte et reprend la main, puis
+    les deux restent visibles 10 s : la droite doit piloter à CHAQUE image."""
+    selector = HandSelector(preferred="right", max_jump=1.5, takeover_hold_ms=300)
+    machine = GestureStateMachine(ENGAGEMENT, PinchConfig(), pointer=POINTER)
+    policy = TrackerModePolicy("right", two_hands_hold_ms=1000, search_after_lost_frames=3)
+    mediapipe = FakeMediaPipe()
+    left = hand(0.30, 0.50, "left", open_palm=True)
+    right_open = hand(0.65, 0.50, "right", open_palm=True)
+    right_still = hand(0.65, 0.50, "right", open_palm=False)
+    pilot_found = False
+    other_seen = False
+    takeover_at = None
+    holes = []
+    for i in range(400):
+        t = i * 33
+        if t < 1500:
+            scene = [left]  # la gauche seule : elle s'active
+        elif t < 2500:
+            scene = [left, right_open]  # la droite entre, ouverte : reprise
+        else:
+            scene = [left, right_still]  # les deux restent dans le champ
+        mode = policy.hands_to_search(t, machine.state == State.IDLE, pilot_found,
+                                      other_seen, selector.backup_piloting())
+        candidates = mediapipe.detect(scene, mode)
+        roles = selector.select(candidates, idle=machine.state == State.IDLE, t_ms=t)
+        if roles.takeover:
+            machine.take_over(t)
+            takeover_at = t
+        pilot_found = roles.pilot is not None
+        other_seen = len(candidates) > (1 if pilot_found else 0)
+        if roles.pilot is None:
+            machine.update(t, None, None)
+        else:
+            c = candidates[roles.pilot]
+            machine.update(t, features_for(c.open_palm), c.wrist)
+        if takeover_at is not None and t > takeover_at:
+            if roles.pilot is None or candidates[roles.pilot].side != "right":
+                holes.append(t)
+    assert takeover_at is not None
+    assert holes == []
+    assert machine.state == State.ACTIVE

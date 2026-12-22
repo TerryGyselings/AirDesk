@@ -177,6 +177,7 @@ def test_a_typo_in_a_setting_is_still_an_error(tmp_path):
         load_config(main, local_path=None)
 
 
-def test_project_long_press_is_above_the_windows_double_click_time():
-    """long_press_ms <= délai de double-clic (500 ms par défaut) ferait un triple-clic."""
-    assert load_config(local_path=None).pinch.long_press_ms > 500
+def test_project_long_press_is_shorter_than_the_held_pinches():
+    """Log 2026-12-22_16-07-43 : clics brefs jusqu'à 250 ms, pincements tenus de 1 000 ms ou
+    plus : long_press_ms entre les deux."""
+    assert 250 < load_config(local_path=None).pinch.long_press_ms < 1000

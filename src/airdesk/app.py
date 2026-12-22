@@ -70,13 +70,18 @@ def hand_candidate(hand, features, aspect: float, pointer_landmark: int, zone) -
                          in_zone(px, py, zone))
 
 
-def warn_if_triple_click(long_press_ms: float, double_click_ms: float) -> None:
-    """Le double-clic par appui long suit le clic émis au contact : si long_press_ms ne
-    dépasse pas le délai de double-clic du système, ces clics forment un TRIPLE-clic."""
-    if 0 < long_press_ms <= double_click_ms:
-        print(f"  ATTENTION : long_press_ms ({long_press_ms:g} ms) <= délai de double-clic du "
-              f"système ({double_click_ms:g} ms) : l'appui long fera un triple-clic. "
-              "Augmenter long_press_ms dans config/gestures.yaml.")
+def long_press_message(long_press_ms: float, system_double_click_ms: float) -> str:
+    """Ligne affichée au démarrage. Le double-clic par appui long suit le clic envoyé au
+    contact : sous le délai de double-clic du système, un seul clic le complète ; au-delà,
+    deux clics (voir GestureStateMachine._update_long_press)."""
+    if long_press_ms <= 0:
+        return "Double-clic par appui long : désactivé"
+    if long_press_ms < system_double_click_ms:
+        detail = "1 clic de complément après celui du contact"
+    else:
+        detail = "2 clics après celui du contact"
+    return (f"Double-clic par appui long : {long_press_ms:g} ms (délai de double-clic du "
+            f"système : {system_double_click_ms:g} ms -> {detail})")
 
 
 SIDE_NAMES = {"right": "droite", "left": "gauche", "any": "n'importe laquelle"}
@@ -111,16 +116,20 @@ def run(
     else:
         print("Pointage relatif (comme un pavé tactile).")
     actuator = create_actuator(dry_run, cfg.pointer.pixels_per_frame_width, screen)
-    # Délai du double-clic : "auto" = délai du système (lu ici, la machine à états reste
-    # sans dépendance système). Enregistré tel quel dans le log.
-    double_click_ms = resolve_double_click_ms(cfg.pinch.double_click_ms)
+    # Délai de double-clic du SYSTÈME, lu une fois ici (la machine à états reste sans
+    # dépendance système) : il décide du nombre de clics du double-clic par appui long.
+    system_double_click_ms = resolve_double_click_ms("auto")
+    # Délai de l'aimant : "auto" = le même. Enregistré tel quel dans le log.
+    double_click_ms = system_double_click_ms
+    if cfg.pinch.double_click_ms != "auto":
+        double_click_ms = resolve_double_click_ms(cfg.pinch.double_click_ms)
     cfg = replace(cfg, pinch=replace(cfg.pinch, double_click_ms=double_click_ms))
     if absolute:
         print(f"Double-clic aimanté : {double_click_ms:g} ms, "
               f"{cfg.pinch.double_click_snap:g} taille de main")
-    print(f"Double-clic par appui long : {cfg.pinch.long_press_ms:g} ms")
-    warn_if_triple_click(cfg.pinch.long_press_ms, double_click_ms)
-    machine = GestureStateMachine(cfg.engagement, cfg.pinch, cfg.fingers, cfg.pointer)
+    print(long_press_message(cfg.pinch.long_press_ms, system_double_click_ms))
+    machine = GestureStateMachine(cfg.engagement, cfg.pinch, cfg.fingers, cfg.pointer,
+                                  system_double_click_ms)
     selector = HandSelector(cfg.hand.preferred, cfg.hand.max_jump, cfg.engagement.hold_ms)
     filter_cfg = cfg.filter.for_mode(cfg.pointer.mode)
     pointer_filter = PointFilter(filter_cfg.min_cutoff, filter_cfg.beta, filter_cfg.d_cutoff)

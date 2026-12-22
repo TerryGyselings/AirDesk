@@ -45,8 +45,9 @@ SCENARIO = [
 ]
 
 
-def landmarks(posture: str):
-    """Main verticale, doigts tendus, point de pointage (9) au centre de la zone."""
+def landmarks(posture: str, dx: float = 0.0):
+    """Main verticale, doigts tendus, point de pointage (9) au centre de la zone (décalée de
+    `dx` en x)."""
     pts = [(0.0, 0.0, 0.0)] * 21
     pts[0] = (0.50, 0.80, 0.0)
     columns = [0.44, 0.50, 0.56, 0.62]
@@ -61,7 +62,10 @@ def landmarks(posture: str):
     pts[2] = (0.36, 0.65, 0.0)
     pts[3] = (0.34, 0.58, 0.0)
     pts[4] = THUMB_POSITIONS[posture]
-    return pts
+    shifted = []
+    for x, y, z in pts:
+        shifted.append((x + dx, y, z))
+    return shifted
 
 
 def postures():
@@ -95,9 +99,11 @@ class FakeCamera:
     def __exit__(self, *exc):
         return False
 
+    frame_count = len(postures())  # remplacé par le test de reprise
+
     def frames(self):
         image = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
-        for i in range(len(postures())):
+        for i in range(self.frame_count):
             yield Frame(bgr=image, rgb=image, timestamp_ms=i * FRAME_MS)
 
 
@@ -147,7 +153,7 @@ def test_main_loop_runs_the_three_pinches(fake_system, monkeypatch, capsys, log,
     assert "[simulation] clic droit en" in out
     assert "début du glisser" in out
     assert "[simulation] bouton gauche relâché" in out
-    assert "double-clic" not in out  # pincements brefs : pas d'appui long
+    assert "[simulation] double-clic" not in out  # pincements brefs : pas d'appui long
 
     if log:
         logs = list(fake_system.glob("*.csv"))
@@ -169,3 +175,78 @@ def test_main_loop_runs_the_three_pinches(fake_system, monkeypatch, capsys, log,
                                 timeout=60)
         assert result.returncode == 0, result.stderr
         assert "Gestes reconnus : clic 1, double-clic 0, clic droit 1, glisser 1" in result.stdout
+
+
+# --- Reprise par la main dominante, les deux mains restant dans le champ ---------------------
+# Rejoue le défaut du log 2026-12-22_16-07-43 (47 125 et 63 016 ms) : après la reprise par la
+# droite, le suivi repassait en mode 1 main, MediaPipe renvoyait la gauche, la main pilote
+# disparaissait 3 images sur 4.
+
+LEFT_DX = -0.20  # main gauche de l'utilisateur, à gauche de l'image (en miroir)
+RIGHT_DX = 0.15
+# (main gauche présente, posture de la main droite ou None)
+TAKEOVER_SCENARIO = (
+    [(True, None)] * 25  # la gauche seule, ouverte : elle s'active (dominante absente)
+    + [(True, "ouverte")] * 20  # la droite entre, ouverte : reprise après 300 ms
+    + [(True, "ouverte")] * 20
+    + [(True, "index")] * 8  # la droite clique, la gauche toujours là
+    + [(True, "ouverte")] * 60  # 2 s avec les deux mains
+)
+
+
+class FakeMediaPipeTwoHands:
+    """Comme MediaPipe : en mode 2 mains, toutes les mains ; en mode 1 main, UNE seule, celle
+    qu'il suivait déjà (la gauche, vue la première)."""
+
+    def __init__(self, *args, **kwargs):
+        self.frame = 0
+        self.tracked = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def detect(self, rgb, timestamp_ms, max_hands=None):
+        left_present, right_posture = TAKEOVER_SCENARIO[self.frame]
+        self.frame += 1
+        hands = []
+        if left_present:
+            hands.append(Hand(landmarks("ouverte", LEFT_DX), "Right", 0.95))  # main gauche
+        if right_posture is not None:
+            hands.append(Hand(landmarks(right_posture, RIGHT_DX), "Left", 0.95))  # droite
+        if max_hands == 2 or len(hands) <= 1:
+            if hands and self.tracked is None:
+                self.tracked = hands[0].handedness
+            return hands
+        for h in hands:
+            if h.handedness == self.tracked:
+                return [h]
+        return [hands[0]]
+
+
+def test_dominant_takeover_keeps_the_right_hand_without_holes(fake_system, monkeypatch, capsys):
+    monkeypatch.setattr(app, "HandTracker", FakeMediaPipeTwoHands)
+    monkeypatch.setattr(FakeCamera, "frame_count", len(TAKEOVER_SCENARIO))
+    app.run(dry_run=True, show_preview=True, log=True, hand_side="right")
+    assert "[simulation] clic gauche en" in capsys.readouterr().out
+    with open(list(fake_system.glob("*.csv"))[0], encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    takeover = None
+    for i in range(len(rows)):
+        if rows[i]["takeover"] == "1":
+            takeover = i
+    assert takeover is not None
+    assert rows[takeover - 1]["pilot_side"] == "left"  # la gauche pilotait avant
+    after = rows[takeover:]
+    holes = []
+    for row in after:
+        if row["hand_present"] != "1" or row["pilot_side"] != "right":
+            holes.append(row["timestamp_ms"])
+    assert holes == []  # la droite pilote à chaque image, sans clignotement
+    gestures = []
+    for row in after:
+        if row["gesture"]:
+            gestures.append(row["gesture"])
+    assert gestures == ["clic"]

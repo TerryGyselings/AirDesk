@@ -21,7 +21,7 @@ Projet innovation-recherche — ESIR, Université de Rennes (2026-2027).
 | Déplacer la main dans la zone d'interaction | Place le curseur (pointage absolu) |
 | Baisser la main sous la zone pendant 0,5 s | Retour en veille (un glisser est relâché) |
 | Pincement pouce-index **bref** | Clic gauche, dès le contact, au point du contact |
-| Pincement pouce-index **tenu 0,7 s** (`long_press_ms`) | Double-clic (un anneau se remplit dans la fenêtre de debug) |
+| Pincement pouce-index **tenu 0,45 s** (`long_press_ms`) | Double-clic (un anneau se remplit dans la fenêtre de debug) |
 | Deux pincements pouce-index rapides sur place | Double-clic aussi (aimanté sur le 1er clic) |
 | Pincement pouce-**majeur** | Clic droit, dès le contact |
 | Pincement pouce + index + majeur, puis déplacement | Glisser-déposer (bouton enfoncé au contact, relâché à l'ouverture) |
@@ -44,8 +44,10 @@ touchent le pouce, pas par la durée ni par le déplacement.
 - **Fin d'un glisser** : pouce-index ouverts sans interruption pendant
   `drag_release_grace_ms` (150 ms). Un pic de suivi d'une ou deux images pendant un
   mouvement rapide ne lâche plus l'objet. Pas de relâchement rapide ni relatif en glissant.
-- `long_press_ms` doit dépasser le délai de double-clic du système (500 ms), sinon le clic
-  du contact et le double-clic forment un triple-clic (avertissement au lancement).
+- **Double-clic par appui long** : un clic part déjà au contact. Si l'appui long arrive
+  moins d'un délai de double-clic du système après lui (`GetDoubleClickTime`, 500 ms par
+  défaut), **un seul clic** le complète ; sinon deux. Jamais de triple-clic. Le délai est
+  lu une fois au démarrage et affiché avec la ligne « Double-clic par appui long ».
 - **Double-clic aimanté** : un 2e clic dans le délai de double-clic du système
   (`double_click_ms: auto`) et à moins de `double_click_snap` (0,08 taille de main) du 1er
   est émis au pixel exact du 1er clic : Windows exige ±2 px, la main bouge de 1 à 21 px
@@ -109,10 +111,12 @@ au repos dans le champ, elle ne coupe pas l'autre main. Tant que l'autre main pi
 AirDesk cherche 2 mains à chaque image (≈ 10 ms de plus) pour voir revenir la dominante.
 Les gestes sont les mêmes avec les deux mains.
 
-**Fluidité** : chercher 2 mains coûte cher (≈ 19 ms par image au lieu de 9) ; AirDesk ne le
-fait que lorsqu'une autre main que la main pilote est visible en veille (pendant
-`hand.two_hands_hold_ms`), ou après `hand.search_after_lost_frames` images sans main pilote
-une fois actif. Sinon, il suit une seule main. Au démarrage, un
+**Fluidité** : chercher 2 mains coûte cher (≈ 19 ms par image au lieu de 9), mais en mode
+1 main MediaPipe ne renvoie qu'une main, parfois la mauvaise. AirDesk passe en 2 mains dès
+qu'une main non pilote est vue (ou après `hand.search_after_lost_frames` images sans main
+pilote une fois actif), y reste tant que deux mains sont dans le champ, et ne revient en
+1 main qu'après `hand.two_hands_hold_ms` sans deuxième main (au plus une bascule par
+`two_hands_hold_ms`). Au démarrage, un
 avertissement s'affiche si la caméra donne moins de 25 images/s (souvent : pièce trop
 sombre).
 

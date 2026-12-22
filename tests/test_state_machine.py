@@ -294,6 +294,45 @@ def test_double_click_once_the_pinch_is_held_for_long_press_ms():
     assert only(later, ClickAt) == []  # une seule fois par pincement
 
 
+def held_click_events(long_press_ms, system_double_click_ms, until_ms=1500):
+    """Pincement pouce-index tenu ; renvoie les ClickAt (instant, nombre de clics)."""
+    m = GestureStateMachine(ENGAGEMENT, PinchConfig(long_press_ms=long_press_ms), None,
+                            ABSOLUTE, system_double_click_ms=system_double_click_ms)
+    t0 = activate(m)
+    clicks_seen = []
+    for dt in range(0, until_ms, 33):
+        for event in m.update(t0 + dt, PINCH, P):
+            if isinstance(event, ClickAt):
+                clicks_seen.append((dt, event.count))
+    return clicks_seen
+
+
+def test_long_press_under_the_system_delay_completes_the_double_click_with_one_click():
+    """450 ms tenus : le clic du contact part à 33 ms, l'appui long à 462 ms, soit 429 ms
+    après, sous les 500 ms de Windows. Un seul clic complète le double-clic (deux clics
+    feraient un triple-clic : une ligne sélectionnée dans un éditeur)."""
+    assert held_click_events(450, 500) == [(33, 1), (462, 1)]
+
+
+def test_long_press_beyond_the_system_delay_sends_two_clicks():
+    """Délai système de 300 ms (réglé court dans Windows) : le clic du contact est déjà
+    « oublié », le double-clic a besoin de deux clics."""
+    assert held_click_events(450, 300) == [(33, 1), (462, 2)]
+
+
+def test_long_press_after_a_snapped_double_tap_sends_nothing_more():
+    """Le clic du contact était déjà le 2e d'un double-clic par deux tapes : tenir ensuite
+    ne doit pas ajouter un 3e clic."""
+    m = GestureStateMachine(ENGAGEMENT, PinchConfig(long_press_ms=450, double_click_snap=0.08,
+                                                    double_click_ms=500), None, ABSOLUTE)
+    t = activate(m)
+    t, first = run(m, t, [PINCH, PINCH, OPEN])
+    _, held = run(m, t, [PINCH] * 30)
+    assert len(only(first, ClickAt)) == 1
+    assert [e.count for e in only(held, ClickAt)] == [1]  # le 2e clic aimanté, rien après
+    assert m.hold_progress == 1.0
+
+
 def test_699_ms_is_not_yet_a_double_click():
     m = new_machine(long_press_ms=700)
     t0 = activate(m)
@@ -594,7 +633,8 @@ def test_relative_pointing_uses_plain_clicks_and_press():
     m = new_machine(pointer=RELATIVE, long_press_ms=200)
     t = activate(m)
     t, events = run(m, t, [PINCH] * 8 + [OPEN])
-    assert only(events, Click) == [Click("left", 1), Click("left", 2)]
+    # Appui long à 200 ms, moins de 500 ms après le clic du contact : 1 clic de complément.
+    assert only(events, Click) == [Click("left", 1), Click("left", 1)]
     t, events = run(m, t, [MIDDLE, MIDDLE, OPEN])
     assert only(events, Click) == [Click("right", 1)]
     _, events = run(m, t, [THREE, THREE] + [OPEN] * 6)  # ouverture tenue > 150 ms
@@ -648,7 +688,7 @@ def test_project_configuration_builds_a_machine():
 
 def test_project_configuration_keeps_the_safeguards():
     """Garde-fous en service : exemption de la 2e tape (règle F), vitesse au contact,
-    relâchement relatif, et un appui long plus long que le délai de double-clic de Windows."""
+    relâchement relatif, appui long entre les clics brefs et les pincements tenus."""
     pinch = load_config(local_path=None).pinch
     assert pinch.rule == "F"
     assert pinch.closing_grace_ms > 0
@@ -656,7 +696,7 @@ def test_project_configuration_keeps_the_safeguards():
     assert pinch.double_click_snap > 0
     assert pinch.max_contact_speed > 0
     assert pinch.release_rise > 0
-    assert pinch.long_press_ms > 500
+    assert 250 < pinch.long_press_ms < 1000
 
 
 def test_project_configuration_is_consistent_after_the_v5_data():
@@ -673,7 +713,11 @@ def test_project_configuration_is_consistent_after_the_v5_data():
 
 
 def replay(sequence, rule="D", fingers=None, hand_size=0.2, **pinch_args):
-    """Rejoue une séquence réelle, règle D par défaut. `hand_size` : le log ne la garde pas."""
+    """Rejoue une séquence réelle, règle D par défaut. `hand_size` : le log ne la garde pas.
+    Appui long désactivé par défaut : ces séquences (novembre, avant le double-clic par appui
+    long) testent la séparation des tapes et les conditions d'entrée ; des tapes fusionnées
+    tenues plus de long_press_ms y ajouteraient un clic de complément."""
+    pinch_args.setdefault("long_press_ms", 0)
     pinch = PinchConfig(rule=rule, release_grace_ms=66, release_cancel_margin=0.05,
                         **pinch_args)
     m = GestureStateMachine(ENGAGEMENT, pinch, fingers, pointer=ABSOLUTE)
@@ -705,7 +749,7 @@ def test_real_fast_taps_merged_without_the_fast_release():
 
 
 def test_real_fast_taps_are_separated_with_the_fast_release():
-    events = replay(REAL_TAPS, release_fast_margin=0.05)
+    events = replay(REAL_TAPS, release_fast_margin=0.05, long_press_ms=450)
     assert len(clicks(events)) == 11
     assert clicks(events, count=2) == []  # tapes brèves : aucun double-clic par appui long
 

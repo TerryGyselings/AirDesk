@@ -66,7 +66,7 @@ class PinchConfig:
     # --- Vocabulaire à trois pincements (2026-12-22, voir state_machine.py) ---
     # Pincement pouce-index tenu au moins ce temps : double-clic (une fois par pincement).
     # Doit rester AU-DESSUS du délai de double-clic du système, sinon triple-clic.
-    long_press_ms: float = 700
+    long_press_ms: float = 450
     # Mesure pouce-majeur : "ratio" (pinch_middle, 2D) ou "ratio3d" (pinch_middle_3d).
     middle_measure: str = "ratio"
     middle_enter: float = 0.10  # majeur en contact sous ce seuil

@@ -142,7 +142,11 @@ class GestureStateMachine:
         pinch: PinchConfig,
         fingers: FingersConfig | None = None,
         pointer: PointerConfig | None = None,
+        system_double_click_ms: float = 500,
     ):
+        """`system_double_click_ms` : délai de double-clic du SYSTÈME (GetDoubleClickTime
+        sous Windows, 500 ms à défaut), lu une fois par app.py au démarrage. Il décide du
+        nombre de clics du double-clic par appui long (voir _update_long_press)."""
         if fingers is None:
             fingers = FingersConfig()
         if pointer is None:
@@ -155,6 +159,7 @@ class GestureStateMachine:
                              f"(reçu : {pinch.drag_release_grace_ms}).")
         self.engagement = engagement
         self.pinch = pinch
+        self.system_double_click_ms = system_double_click_ms
         self.pointer = pointer
         self.state = State.IDLE
         index_thresholds = RuleThresholds(
@@ -227,6 +232,10 @@ class GestureStateMachine:
         self._middle_contact_closing: float | None = None
         self._waited = False  # la décision a dû attendre (cas ambigu)
         self._double_done = False  # double-clic par appui long déjà émis pour ce pincement
+        # Clic gauche émis au contact de ce pincement : instant, et s'il était aimanté (2e clic
+        # d'un double-clic par deux tapes). Sert au double-clic par appui long.
+        self._click_ms = 0.0
+        self._click_snapped = False
         self._held_finger = ""  # doigt dont on attend l'ouverture : "index", "middle", ""
         # Clics épinglés (pointage absolu) : point de l'écran du clic ou de l'appui en cours.
         self._pin: tuple[float, float] | None = None
@@ -489,10 +498,13 @@ class GestureStateMachine:
         self._middle_pinch.reset()  # le majeur n'a plus de rôle dans ce pincement
         self.gesture = LABEL_CLICK
         self.gesture_event = LABEL_CLICK
+        self._click_ms = t_ms
+        self._click_snapped = False
         if self.pointer.mode != "absolute":
             events.append(Click("left", 1))
             return
         self._pin = self._pin_point(t_ms, features)
+        self._click_snapped = self._snapped
         events.append(ClickAt(self._pin[0], self._pin[1], "left", 1))
         self.pin_kind = "click_snap" if self._snapped else "click"
         # Mémorisé pour aimanter le clic suivant (double-clic par deux tapes).
@@ -531,8 +543,17 @@ class GestureStateMachine:
 
     def _update_long_press(self, t_ms, events) -> None:
         """Pincement pouce-index tenu : l'anneau se remplit ; à long_press_ms, double-clic au
-        point du clic, une seule fois par pincement. Windows voit un clic (au contact) puis un
-        double-clic, sans triple-clic si long_press_ms dépasse son délai de double-clic."""
+        point du clic, une seule fois par pincement.
+
+        Un clic a DÉJÀ été envoyé au contact. Windows compte les clics rapprochés (moins de
+        son délai de double-clic, au même point) : clic, clic = double-clic ; un 3e = triple
+        (une ligne ou un paragraphe sélectionné dans un éditeur). Donc :
+        - moins de `system_double_click_ms` depuis le clic du contact : UN seul clic, qui
+          complète le double-clic avec celui du contact ;
+        - sinon (le clic du contact est « oublié » par Windows) : DEUX clics.
+        Si le clic du contact était déjà le 2e d'un double-clic par deux tapes (aimanté),
+        le double-clic est déjà fait : on n'envoie rien (sinon triple-clic).
+        """
         if self._double_done:
             self.hold_progress = 1.0
             return
@@ -545,17 +566,23 @@ class GestureStateMachine:
         if held < long_press:
             return
         self._double_done = True
+        self.hold_progress = 1.0
+        # Pas d'aimant ni d'exemption après : la tape suivante ne doit pas faire un triple-clic.
+        self._forget_click_series()
+        if self._click_snapped:
+            return  # double-clic déjà fait par deux tapes
         self.gesture = LABEL_DOUBLE
         self.gesture_event = LABEL_DOUBLE
         self.event_contact_ms = self._contact_ms
         self.decision_ms = held
-        # Pas d'aimant ni d'exemption après : la tape suivante ne doit pas faire un triple-clic.
-        self._forget_click_series()
+        count = 2
+        if t_ms - self._click_ms < self.system_double_click_ms:
+            count = 1  # complète le double-clic commencé par le clic du contact
         if self.pointer.mode != "absolute":
-            events.append(Click("left", 2))
+            events.append(Click("left", count))
             return
-        events.append(ClickAt(self._pin[0], self._pin[1], "left", 2))
-        self.pin_kind = "double"
+        events.append(ClickAt(self._pin[0], self._pin[1], "left", count))
+        self.pin_kind = "double" if count == 2 else "double_complete"
 
     # --- Détecteurs -----------------------------------------------------------------------------
 

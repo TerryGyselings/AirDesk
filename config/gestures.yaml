@@ -29,12 +29,15 @@ pinch:
   # drag_catchup_ms (ignorés avec un avertissement s'ils restent dans local.yaml).
   # Images de contact d'affilée avant de décider (anti-glitch du suivi).
   min_press_frames: 2
-  # Durée tenue (ms) du pincement pouce-index pour le double-clic. Durée Press -> Release de
-  # 262 clics (8 logs en mode press) : médiane 172, P90 421, P95 579, P99 1 406 ; 0 clic
-  # entre 700 et 800 ms. Clics qui seraient devenus des doubles-clics : 500 -> 19 (7,3 %),
-  # 600 -> 12, 700 -> 11 (4,2 %), 1000 -> 6. Doit DÉPASSER le délai de double-clic du
-  # système (500 ms), sinon le clic du contact + le double-clic = triple-clic.
-  long_press_ms: 700
+  # Durée tenue (ms) du pincement pouce-index pour le double-clic.
+  # 2026-12-22 : 700 -> 450. Test --dry-run (log 16-07-43, nouveau vocabulaire) : clics
+  # brefs de 92 à 250 ms, pincements tenus de 1 000 ms ou plus ; 700 faisait attendre.
+  # (Mesure d'avant, ancien vocabulaire, 262 clics : médiane 172, P95 579 ; mais tenir ne
+  # coûtait alors rien.)
+  # Un clic est déjà envoyé au contact : si le double-clic arrive moins de délai de
+  # double-clic du système après lui (500 ms par défaut), un seul clic le complète ; sinon
+  # deux. Jamais de triple-clic (voir state_machine._update_long_press).
+  long_press_ms: 450
   # Seuils du majeur RÉGLÉS SUR LE PROTOCOLE v5 (2026-12-22, P01, main droite puis gauche,
   # data/datasets/2026-12-22_15-26-00.csv, scripts/analyse_vocabulaire.py).
   # Mesure pouce-majeur : ratio (2D) ou ratio3d. v5 : ratio retenu.
