@@ -1241,3 +1241,16 @@ cran vertical de lignes.
 
 Le rejeu v6 (`analyse_defilement.py`) est identique au précédent : aucun geste de cet
 enregistrement ne tombait dans les 400 ms suivant une sortie.
+
+## 2026-12-22 — Défilement validé en usage réel le 22/12/2026
+
+Test réel dans un tableur avec le correctif 81f9e44 (log `2026-12-22_17-58-59`, enregistré
+sur ce commit sans modification locale). Le défilement à deux doigts, façon pavé tactile,
+est validé :
+
+- pas de sélection parasite après un défilement ;
+- pas de veille anticipée ;
+- défilement horizontal au bon rythme (`gain_horizontal` 9).
+
+Branche `defilement-deux-doigts` fusionnée dans `main`. Étape suivante prévue : la vue des
+fenêtres.
