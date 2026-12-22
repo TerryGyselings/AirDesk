@@ -3,6 +3,7 @@
 Usage (venv activé, depuis la racine du projet) :
 
     python scripts/analyse_defilement.py data/datasets/AAAA-MM-JJ_HH-MM-SS.csv [autres.csv]
+    python scripts/analyse_defilement.py --scroll-mode touchpad data/datasets/...csv
 
 Affiche, pour régler la section `scroll` de config/gestures.yaml :
 1. la séparation de la posture deux doigts contre chaque négatif, descripteur par
@@ -18,9 +19,10 @@ La logique est dans src/airdesk/scroll_analysis.py (testée).
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from pathlib import Path
 
-from airdesk.config import load_config
+from airdesk.config import apply_scroll_mode_override, load_config
 from airdesk.log_analysis import mean_and_p95
 from airdesk.scroll_analysis import (
     CUE_REACTION_MS,
@@ -53,21 +55,27 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Analyse du protocole v6 (défilement).")
     parser.add_argument("csv", type=Path, nargs="+", help="jeux de données (record_gestures.py)")
     parser.add_argument("--config", type=Path, default=None, help="fichier YAML de réglages")
+    parser.add_argument("--scroll-mode", choices=["joystick", "touchpad"], default=None,
+                        help="mode de défilement rejoué (défaut : scroll.mode de la config)")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    cfg = replace(cfg, scroll=apply_scroll_mode_override(cfg.scroll, args.scroll_mode))
     samples = []
     for path in args.csv:
         samples += read_scroll_dataset(path)
         print(f"Jeu de données : {path}")
     sc = cfg.scroll
+    print(f"Mode rejoué : {sc.mode}")
     print(f"Réglages scroll : doigts >= {sc.min_finger_extension}, autres < "
           f"{sc.max_folded_extension}, pouce >= {sc.min_thumb_distance}, fermeture du pouce "
           f"<= {sc.max_thumb_closing_speed}, écart <= {sc.max_index_middle_gap}, "
           f"enter_frames {sc.enter_frames}, vitesse d'entrée <= {sc.max_entry_speed} "
           f"(débrayage {sc.clutch_window_ms:g} ms), exit_grace_ms {sc.exit_grace_ms}, "
           f"axis_lock {sc.axis_lock_distance}, relock_ratio {sc.relock_ratio}, dead_zone "
-          f"{sc.dead_zone}, gain {sc.gain}")
+          f"{sc.dead_zone}, gain {sc.gain} ; joystick : zone morte {sc.joystick_dead_zone}, "
+          f"gain {sc.joystick_gain}, exposant {sc.joystick_exponent}, plafond "
+          f"{sc.joystick_max_rate} crans/s")
 
     print()
     print("1. SÉPARATION DE LA POSTURE (défilements continus contre chaque négatif)")
@@ -109,6 +117,10 @@ def main() -> None:
     print("  sens/main : le cran suit-il le déplacement réel de la main sur la même image ;")
     print(f"  sens/métr. : comparé au métronome décalé de {CUE_REACTION_MS} ms (temps de "
           "réaction) ; inclut les écarts de l'utilisateur à la consigne.")
+    if sc.mode == "joystick":
+        print("  JOYSTICK : la vitesse dépend du DÉCALAGE depuis le point d'entrée, pas du "
+              "mouvement ; sens/main et le métronome des séquences de pavé tactile "
+              "(allers-retours) sont peu significatifs. Regarder les négatifs et les gestes.")
     print_delays("1re entrée de chaque séquence", first_delays)
     print_delays("entrées suivantes (débrayages, reprises)", later_delays)
     print(f"  Crans émis sur les négatifs : {false_scroll:.1f} ; gestes sur les négatifs "

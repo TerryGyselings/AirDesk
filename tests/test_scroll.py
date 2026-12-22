@@ -19,10 +19,12 @@ from airdesk.interpretation.scroll import (
     absorb_offset,
     clamp_offset,
     dead_band,
+    joystick_rate,
     scroll_posture,
 )
 
-CFG = ScrollConfig()
+CFG = ScrollConfig(mode="touchpad")  # tests du pavé tactile (le joystick : plus bas)
+JOY = ScrollConfig(mode="joystick")
 
 
 def hand(extensions, pinch_ratio=0.9, pinch_middle=0.9, gap=0.3) -> HandFeatures:
@@ -113,7 +115,7 @@ def test_vertical_lock_and_natural_direction():
 
 def test_natural_false_inverts_the_direction():
     points = [(0.5, 0.5 - 0.005 * i) for i in range(21)]
-    _, out = track(points, ScrollConfig(natural=False))
+    _, out = track(points, ScrollConfig(mode="touchpad", natural=False))
     assert total(out)[1] > 0
 
 
@@ -122,7 +124,7 @@ def test_without_relock_the_axis_is_kept_until_the_exit():
     le défilement reste horizontal jusqu'à la sortie (comportement d'avant le 2026-12-22)."""
     points = [(0.5 + 0.005 * i, 0.5) for i in range(15)]
     points += [(points[-1][0], 0.5 - 0.005 * i) for i in range(1, 15)]
-    tracker, out = track(points, ScrollConfig(relock_ratio=0))
+    tracker, out = track(points, ScrollConfig(mode="touchpad", relock_ratio=0))
     assert tracker.axis == AXIS_HORIZONTAL
     sx, sy = total(out)
     assert sy == 0.0
@@ -269,3 +271,106 @@ def test_cursor_target_stays_on_screen():
     """Main à 0,9, écart +0,3 : la cible sortirait (1,2), l'écart est ramené à 0,1."""
     assert clamp_offset((0.9, 0.5), (0.3, 0.0)) == pytest.approx((0.1, 0.0))
     assert clamp_offset((0.1, 0.5), (-0.3, 0.2)) == pytest.approx((-0.1, 0.2))
+
+
+# --- Mode joystick -------------------------------------------------------------------------
+
+
+def hold_offset(cfg, offset, fps=30, seconds=1.0, axis="v", start_t=0.0):
+    """Ancre en (0,5 ; 0,5), puis la main tenue décalée de `offset` tailles de main (négatif
+    = vers le haut / la gauche) pendant `seconds`, à `fps` images/s. Renvoie (crans, suivi)."""
+    tracker = ScrollTracker(cfg)
+    tracker.start((0.5, 0.5), t_ms=start_t)
+    if axis == "v":
+        point = (0.5, 0.5 + offset * SIZE)
+    else:
+        point = (0.5 + offset * SIZE, 0.5)
+    frames = int(seconds * fps)
+    out = []
+    for i in range(1, frames + 1):
+        out.append(tracker.update(point, SIZE, start_t + i * 1000.0 / fps))
+    return total(out), tracker
+
+
+def test_joystick_rate_curve():
+    assert joystick_rate(0.05, JOY) == 0.0  # zone morte (0,06)
+    assert joystick_rate(0.06, JOY) == 0.0
+    slow = joystick_rate(0.2, JOY)
+    fast = joystick_rate(0.5, JOY)
+    assert 0 < slow < fast  # croissante avec le décalage
+    assert slow == pytest.approx(40 * 0.14 ** 1.5)
+    assert joystick_rate(3.0, JOY) == JOY.joystick_max_rate  # plafond (30 crans/s)
+
+
+def test_joystick_offset_inside_the_dead_zone_does_not_scroll():
+    (sx, sy), tracker = hold_offset(JOY, -0.05)
+    assert (sx, sy) == (0.0, 0.0)
+
+
+def test_joystick_held_offset_scrolls_at_a_steady_rate():
+    """Main tenue 0,3 taille de main au-dessus du point d'entrée pendant 1 s : sens naturel,
+    le contenu monte (dy < 0), à joystick_rate(0,3) crans/s."""
+    (sx, sy), tracker = hold_offset(JOY, -0.3, seconds=1.0)
+    assert tracker.axis == AXIS_VERTICAL
+    assert sx == 0.0
+    expected = joystick_rate(0.3, JOY) * 1.0  # dt compté depuis l'instant d'entrée
+    assert sy == pytest.approx(-expected, rel=1e-6)
+
+
+def test_joystick_larger_offset_scrolls_faster_up_to_the_cap():
+    (_, slow), _ = hold_offset(JOY, 0.2)
+    (_, fast), _ = hold_offset(JOY, 0.5)
+    (_, capped), _ = hold_offset(JOY, 2.0)
+    assert 0 < slow < fast < capped
+    assert capped == pytest.approx(JOY.joystick_max_rate * 1.0, rel=1e-6)
+
+
+@pytest.mark.parametrize("fps", [24, 30, 60])
+def test_joystick_does_not_depend_on_the_frame_rate(fps):
+    """Mêmes crans par seconde à 24, 30 ou 60 images/s (temps réel entre deux images)."""
+    (_, sy), _ = hold_offset(JOY, -0.4, fps=fps, seconds=2.0)
+    expected = -joystick_rate(0.4, JOY) * 2.0
+    assert sy == pytest.approx(expected, rel=1e-6)
+
+
+def test_joystick_horizontal_axis_and_natural_direction():
+    """Main décalée vers la droite : axe horizontal, sens naturel dx < 0 (comme le pavé
+    tactile) ; natural false : dx > 0."""
+    (sx, sy), tracker = hold_offset(JOY, 0.4, axis="h")
+    assert tracker.axis == AXIS_HORIZONTAL
+    assert sy == 0.0 and sx < 0
+    (sx, _), _ = hold_offset(ScrollConfig(mode="joystick", natural=False), 0.4, axis="h")
+    assert sx > 0
+
+
+def test_joystick_back_in_the_dead_zone_stops():
+    tracker = ScrollTracker(JOY)
+    tracker.start((0.5, 0.5), t_ms=0)
+    for i in range(1, 15):
+        tracker.update((0.5, 0.5 - 0.4 * SIZE), SIZE, i * 33.0)
+    assert tracker.update((0.5, 0.5 - 0.02 * SIZE), SIZE, 15 * 33.0) == (0.0, 0.0)
+
+
+def test_joystick_relock_on_the_offset():
+    """Décalage vertical, puis la main part franchement sur le côté : bascule horizontale."""
+    tracker = ScrollTracker(JOY)
+    tracker.start((0.5, 0.5), t_ms=0)
+    for i in range(1, 10):
+        tracker.update((0.5, 0.5 - 0.3 * SIZE), SIZE, i * 33.0)
+    assert tracker.axis == AXIS_VERTICAL
+    switched = tracker.update((0.5 + 0.6 * SIZE, 0.5 - 0.05 * SIZE), SIZE, 10 * 33.0)
+    assert tracker.axis == AXIS_HORIZONTAL
+    assert switched == (0.0, 0.0)  # pas de cran à l'image du basculement
+
+
+def test_joystick_resume_keeps_the_anchor():
+    """Court trou de posture : le joystick garde son ancre (le décalage tenu garde sa
+    vitesse), seul le temps repart (pas de bond de crans pour le trou)."""
+    tracker = ScrollTracker(JOY)
+    tracker.start((0.5, 0.5), t_ms=0)
+    point = (0.5, 0.5 - 0.4 * SIZE)
+    for i in range(1, 10):
+        tracker.update(point, SIZE, i * 33.0)
+    tracker.resume(point, 1000.0)  # reprise après 700 ms sans image comptée
+    dx, dy = tracker.update(point, SIZE, 1033.0)
+    assert dy == pytest.approx(-joystick_rate(0.4, JOY) * 0.033, rel=0.05)

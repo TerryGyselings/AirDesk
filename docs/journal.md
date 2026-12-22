@@ -1126,3 +1126,43 @@ Changements prototypés par l'utilisateur sur ce fichier, puis implémentés et 
   D'où la consigne du README : débrayer main OUVERTE ;
 - `main_ouverte_rapide_main_droite` : 1 **clic** pendant le pointage rapide (pincement), ce
   qui relève de la souris, pas du défilement.
+
+## 2026-12-22 (suite) — Défilement : curseur qui suit la main, mode joystick
+
+Test réel du défilement (logs `2026-12-22_17-18-50` et `17-20-03`) :
+
+- **Curseur** : figé pendant le défilement puis absorbé, il restait à 500-1000 px de la
+  main pendant plus d'une seconde et dérivait (collé en haut de l'écran en enchaînant). Il
+  suit maintenant TOUJOURS la main, y compris pendant le défilement. Le code figé /
+  absorb / jump est gardé derrière `freeze_cursor: true`, avec ses tests. Avec la valeur par
+  défaut (false), aucun écart n'est jamais créé.
+- **Débrayage** : l'utilisateur garde la posture pendant le retour (débrayer main ouverte ou
+  en poing est fatigant et mal détecté). En pavé tactile, le retour défile donc à l'envers :
+  la plupart des épisodes mélangent les deux sens (par exemple y+ 23,6 / y- 22,4).
+
+**Mode joystick** (`scroll.mode: joystick`, défaut ; `--scroll-mode` pour comparer) :
+
+- à l'entrée, l'ancre est posée au point suivi ;
+- vitesse = `joystick_gain` × (décalage − zone morte)^`joystick_exponent` crans/s, plafonnée
+  à `joystick_max_rate`. Valeurs de départ : 40, 1,5, 30 crans/s, zone morte 0,06 taille de
+  main ; 0,3 taille de main donne 4,7 crans/s, 0,6 donne 15,9 ;
+- les crans sont calculés avec le temps réel entre deux images (testé à 24, 30 et 60 i/s) ;
+- verrouillage et changement d'axe sur le décalage ; sens naturel ;
+- retour dans la zone morte = arrêt ; posture quittée = arrêt immédiat ;
+- reprise après un court trou de posture : même ancre (le décalage tenu garde sa vitesse).
+  Nouvel ancrage à chaque entrée.
+
+Le mode pavé tactile est inchangé : son rejeu v6 donne exactement les mêmes chiffres
+qu'avant.
+
+**Rejeu v6 en joystick** (séquences enregistrées en pavé tactile, donc à lire avec
+prudence) :
+
+- **0 cran sur les négatifs** ;
+- faux gestes identiques au pavé tactile (1 clic en pointage rapide, des glisser par pouce
+  rapproché pendant les débrayages) : ils viennent des pincements, pas du mode ;
+- bon axe et sens sont peu significatifs : les allers-retours de pavé tactile autour du
+  point d'entrée changent le signe du décalage. Le script le signale.
+
+Un enregistrement dédié au joystick (tenir un décalage, le faire varier) sera nécessaire
+pour régler le gain et l'exposant.

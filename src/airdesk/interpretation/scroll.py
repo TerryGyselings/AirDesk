@@ -73,6 +73,14 @@ class ScrollTracker:
       sur le même axe ne font pas basculer (voir tests/test_scroll.py).
     - Crans = déplacement sur l'axe (tailles de main) x `gain`, signe selon `natural`.
 
+    Mode JOYSTICK (`cfg.mode`, défaut depuis le 2026-12-22) : le décalage de la main depuis
+    l'ancre donne une VITESSE (voir joystick_rate), convertie en crans avec le temps réel
+    entre deux images (indépendant de la cadence). Main tenue décalée vers le haut = le
+    contenu monte en continu ; retour dans la zone morte = arrêt. Plus de retour à l'envers
+    comme en pavé tactile (test réel : l'utilisateur gardait la posture pendant le retour,
+    et les épisodes mélangeaient les deux sens). Verrouillage et changement d'axe sur le
+    décalage, mêmes réglages.
+
     Les points sont en unités homogènes (x multiplié par l'aspect, comme y), `size` est la
     taille de main dans les mêmes unités.
     """
@@ -85,21 +93,38 @@ class ScrollTracker:
         self._last: tuple[float, float] | None = None  # position filtrée déjà convertie
         # Derniers déplacements (|dx|, |dy|), en tailles de main, depuis le verrouillage.
         self._recent: list[tuple[float, float]] = []
+        self._last_t_ms: float | None = None  # joystick : instant de l'image précédente
 
-    def start(self, point: tuple[float, float], keep_axis: bool = False) -> None:
+    def start(self, point: tuple[float, float], keep_axis: bool = False,
+              t_ms: float | None = None) -> None:
+        """Nouvel ancrage (entrée en défilement)."""
         self._anchor = point
         self._filtered = point
         self._last = point
         self._recent = []
+        self._last_t_ms = t_ms
         if not keep_axis:
             self.axis = None
 
-    def update(self, point: tuple[float, float], size: float) -> tuple[float, float]:
-        """Crans (dx, dy) à émettre pour cette image."""
+    def resume(self, point: tuple[float, float], t_ms: float | None = None) -> None:
+        """Reprise après un court trou de posture (pendant exit_grace_ms). Pavé tactile :
+        nouvel ancrage (le mouvement fait pendant le trou ne compte pas), axe gardé.
+        Joystick : même ancre (le décalage tenu garde sa vitesse), seul le temps repart."""
+        if self.cfg.mode == "joystick" and self._anchor is not None:
+            self._last_t_ms = t_ms
+            return
+        self.start(point, keep_axis=True, t_ms=t_ms)
+
+    def update(self, point: tuple[float, float], size: float,
+               t_ms: float | None = None) -> tuple[float, float]:
+        """Crans (dx, dy) à émettre pour cette image (`t_ms` : instant de l'image, utilisé
+        par le mode joystick)."""
         if self._anchor is None:
-            self.start(point)
+            self.start(point, t_ms=t_ms)
             return (0.0, 0.0)
         size = size if size > 1e-6 else 1e-6
+        if self.cfg.mode == "joystick":
+            return self._update_joystick(point, size, t_ms)
         self._filtered = dead_band(self._filtered, point, self.cfg.dead_zone * size)
         if self.axis is None:
             dx = self._filtered[0] - self._anchor[0]
@@ -122,6 +147,40 @@ class ScrollTracker:
         # naturel : le contenu va à droite, on découvre la gauche : dx < 0.
         return (-sign * move_x * self.cfg.gain, 0.0)
 
+
+    def _update_joystick(self, point, size: float, t_ms: float | None) -> tuple[float, float]:
+        """Joystick : décalage depuis l'ancre -> vitesse -> crans pendant dt."""
+        offset_x = (point[0] - self._anchor[0]) / size
+        offset_y = (point[1] - self._anchor[1]) / size
+        dt_s = 0.0
+        if t_ms is not None and self._last_t_ms is not None:
+            dt_s = max(0.0, (t_ms - self._last_t_ms) / 1000.0)
+        self._last_t_ms = t_ms
+        distance = math.hypot(offset_x, offset_y)
+        if self.axis is None:
+            if distance < self.cfg.axis_lock_distance:
+                return (0.0, 0.0)
+            self.axis = AXIS_VERTICAL if abs(offset_y) >= abs(offset_x) else AXIS_HORIZONTAL
+        elif self.cfg.relock_ratio > 0 and distance >= self.cfg.axis_lock_distance:
+            # Changement d'axe sur le décalage : l'autre composante domine nettement.
+            if self.axis == AXIS_VERTICAL:
+                locked, other = abs(offset_y), abs(offset_x)
+            else:
+                locked, other = abs(offset_x), abs(offset_y)
+            if other > self.cfg.relock_ratio * locked:
+                self.axis = AXIS_HORIZONTAL if self.axis == AXIS_VERTICAL else AXIS_VERTICAL
+                return (0.0, 0.0)  # basculement : pas de cran pour cette image
+        value = offset_y if self.axis == AXIS_VERTICAL else offset_x
+        notches = joystick_rate(abs(value), self.cfg) * dt_s
+        if notches == 0:
+            return (0.0, 0.0)
+        sign = 1.0 if self.cfg.natural else -1.0
+        direction = 1.0 if value > 0 else -1.0
+        if self.axis == AXIS_VERTICAL:
+            # Main décalée vers le haut (value < 0), sens naturel : contenu qui monte, dy < 0.
+            return (0.0, sign * direction * notches)
+        # Main décalée vers la droite, sens naturel : dx < 0 (comme le pavé tactile).
+        return (-sign * direction * notches, 0.0)
 
     def _relock(self, move_x: float, move_y: float) -> bool:
         """Ajoute le déplacement à la fenêtre glissante et bascule d'axe si l'autre axe y
@@ -149,6 +208,17 @@ class ScrollTracker:
         self.axis = AXIS_HORIZONTAL if self.axis == AXIS_VERTICAL else AXIS_VERTICAL
         self._recent = []
         return True
+
+
+def joystick_rate(offset: float, cfg: ScrollConfig) -> float:
+    """Vitesse de défilement (crans / s) pour un décalage `offset` (tailles de main, >= 0) :
+    0 dans la zone morte, puis joystick_gain x (offset - zone morte) ^ joystick_exponent,
+    plafonnée à joystick_max_rate. Un exposant > 1 donne de la précision près du centre
+    (défilement lent) et de la vitesse loin (comme le « transfer function » des souris)."""
+    excess = offset - cfg.joystick_dead_zone
+    if excess <= 0:
+        return 0.0
+    return min(cfg.joystick_max_rate, cfg.joystick_gain * excess ** cfg.joystick_exponent)
 
 
 def path_length(moves: list[tuple[float, float]]) -> float:

@@ -290,9 +290,11 @@ class FakeScrollTracker:
 
 
 def test_two_finger_scroll_in_the_main_loop(fake_system, monkeypatch, capsys):
+    """Mode pavé tactile (--scroll-mode touchpad) : le contenu suit la main."""
     monkeypatch.setattr(app, "HandTracker", FakeScrollTracker)
     monkeypatch.setattr(FakeCamera, "frame_count", len(SCROLL_SCENARIO))
-    app.run(dry_run=True, show_preview=True, log=True, hand_side="right")
+    app.run(dry_run=True, show_preview=True, log=True, hand_side="right",
+            scroll_mode="touchpad")
     out = capsys.readouterr().out
     assert "[simulation] défilement vertical" in out
     assert "vers le bas" in out  # main qui monte, sens naturel : le contenu monte
@@ -302,8 +304,8 @@ def test_two_finger_scroll_in_the_main_loop(fake_system, monkeypatch, capsys):
         rows = list(csv.DictReader(f))
     scrolling = [r for r in rows if r["state"] == "defilement"]
     assert scrolling
-    for row in scrolling:
-        assert "moveto" not in row["events"]  # curseur figé pendant le défilement
+    moving = [r for r in scrolling if "moveto" in r["events"]]
+    assert len(moving) >= len(scrolling) - 9  # le curseur suit la main pendant le défilement
     assert any(r["scroll_axis"] == "v" for r in scrolling)
     assert sum(float(r["scroll_dy"] or 0) for r in rows) < 0
     assert all(r["scroll_dx"] == "" for r in rows)
@@ -317,3 +319,38 @@ def test_two_finger_scroll_in_the_main_loop(fake_system, monkeypatch, capsys):
     assert result.returncode == 0, result.stderr
     assert "Défilements : 1" in result.stdout
     assert "délai entrée -> premier cran" in result.stdout
+
+
+# Joystick (mode par défaut) : la main monte un peu puis reste tenue en haut ; le contenu
+# défile en continu tant que la main est tenue, puis s'arrête à la sortie (main ouverte).
+JOYSTICK_SCENARIO = (
+    [("ouverte", 0.0)] * 20
+    + [("deux", 0.0)] * 8
+    + [("deux", -0.006 * i) for i in range(1, 11)]
+    + [("deux", -0.06)] * 30
+    + [("ouverte", -0.06)] * 12
+)
+
+
+class FakeJoystickTracker(FakeScrollTracker):
+    def detect(self, rgb, timestamp_ms, max_hands=None):
+        posture, dy = JOYSTICK_SCENARIO[self.frame]
+        self.frame += 1
+        return [Hand(landmarks(posture, dy=dy), "Left", 0.95)]
+
+
+def test_joystick_scroll_in_the_main_loop(fake_system, monkeypatch, capsys):
+    monkeypatch.setattr(app, "HandTracker", FakeJoystickTracker)
+    monkeypatch.setattr(FakeCamera, "frame_count", len(JOYSTICK_SCENARIO))
+    app.run(dry_run=True, show_preview=False, log=True, hand_side="right")
+    out = capsys.readouterr().out
+    assert "mode joystick" in out
+    assert "[simulation] défilement vertical" in out
+    assert "vers le haut" not in out  # main tenue en haut : contenu qui monte, un seul sens
+    with open(list(fake_system.glob("*.csv"))[0], encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    held = [r for r in rows if r["state"] == "defilement" and r["scroll_dy"]]
+    assert len(held) >= 25  # crans émis image après image pendant que la main est tenue
+    assert all(float(r["scroll_dy"]) < 0 for r in held)
+    assert rows[-1]["state"] == "actif"
+    assert rows[-1]["scroll_dy"] == ""  # arrêt après la sortie

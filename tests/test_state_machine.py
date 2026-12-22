@@ -968,8 +968,9 @@ def test_scroll_starts_after_enter_frames_of_stable_posture():
     assert m.scroll_posture == "oui"
 
 
-def test_cursor_is_frozen_while_the_content_follows_the_hand():
-    m = scroll_machine()
+def test_frozen_cursor_option_while_the_content_follows_the_hand():
+    """Option freeze_cursor true (pavé tactile) : curseur figé pendant le défilement."""
+    m = scroll_machine(freeze_cursor=True, mode="touchpad")
     t = enter_scroll(m, activate(m))
     scrolls = []
     for i in range(1, 15):  # la main monte de 0,01 par image (0,05 taille de main)
@@ -1022,9 +1023,9 @@ def test_leaving_the_posture_exits_after_the_grace():
 
 
 def test_a_short_posture_glitch_does_not_exit_nor_jump():
-    """Deux images hors posture au milieu d'un défilement : on reste, et la reprise repart
-    d'un nouvel ancrage (aucun cran pour le mouvement fait pendant le trou)."""
-    m = scroll_machine()
+    """Deux images hors posture au milieu d'un défilement (pavé tactile) : on reste, et la
+    reprise repart d'un nouvel ancrage (aucun cran pour le mouvement fait pendant le trou)."""
+    m = scroll_machine(mode="touchpad")
     t = enter_scroll(m, activate(m))
     m.update(t, OPEN, (0.5, 0.3))
     m.update(t + 33, OPEN, (0.5, 0.2))  # la main a bougé de 0,3 pendant le trou
@@ -1047,7 +1048,7 @@ def test_cursor_gap_is_absorbed_by_the_hand_movement_after_the_scroll():
     main immobile, curseur immobile ; main qui redescend vers le curseur : le curseur la suit
     moins vite, dans le même sens, jusqu'à la rejoindre. Écart de 1/3 d'écran, résorbé de
     0,5 x le mouvement de la main : il faut 2/3 d'écran de mouvement (0,40 d'image)."""
-    m = scroll_machine(exit_grace_ms=0)
+    m = scroll_machine(freeze_cursor=True, mode="touchpad", exit_grace_ms=0)
     t = enter_scroll(m, activate(m))
     frozen = pin(P)
     for i in range(1, 11):
@@ -1070,7 +1071,7 @@ def test_cursor_gap_is_absorbed_by_the_hand_movement_after_the_scroll():
 
 
 def test_jump_mode_puts_the_cursor_on_the_hand_at_once():
-    m = scroll_machine(exit_grace_ms=0, exit_cursor="jump")
+    m = scroll_machine(freeze_cursor=True, mode="touchpad", exit_grace_ms=0, exit_cursor="jump")
     t = enter_scroll(m, activate(m))
     for i in range(1, 11):
         m.update(t, TWO, (0.5, 0.5 - 0.02 * i))
@@ -1081,7 +1082,7 @@ def test_jump_mode_puts_the_cursor_on_the_hand_at_once():
 def test_pinned_click_after_a_scroll_lands_on_the_displayed_cursor():
     """Écart non résorbé : le clic part de la position AFFICHÉE du curseur (main + écart),
     pas de la main seule."""
-    m = scroll_machine(exit_grace_ms=0)
+    m = scroll_machine(freeze_cursor=True, mode="touchpad", exit_grace_ms=0)
     t = enter_scroll(m, activate(m))
     for i in range(1, 11):
         m.update(t, TWO, (0.5, 0.5 - 0.02 * i))
@@ -1094,7 +1095,7 @@ def test_pinned_click_after_a_scroll_lands_on_the_displayed_cursor():
 
 
 def test_gap_is_reset_when_going_idle():
-    m = scroll_machine(exit_grace_ms=0)
+    m = scroll_machine(freeze_cursor=True, mode="touchpad", exit_grace_ms=0)
     t = enter_scroll(m, activate(m))
     for i in range(1, 11):
         m.update(t, TWO, (0.5, 0.5 - 0.02 * i))
@@ -1110,7 +1111,7 @@ def test_gap_is_reset_when_going_idle():
 
 
 def test_relative_pointing_scrolls_without_moving_nor_jumping():
-    m = scroll_machine(pointer=RELATIVE, exit_grace_ms=0)
+    m = scroll_machine(freeze_cursor=True, mode="touchpad", pointer=RELATIVE, exit_grace_ms=0)
     t = enter_scroll(m, activate(m))
     events = []
     for i in range(1, 11):
@@ -1178,3 +1179,42 @@ def test_clutch_window_allows_a_fast_return():
     t = run_speed(m, t, [OPEN], speed=0.6)  # nouvelle sortie
     t = run_speed(m, t + 2000, [TWO] * 10, speed=2.5)  # fenêtre passée : trop rapide
     assert m.state == State.ACTIVE
+
+
+def test_cursor_follows_the_hand_during_the_scroll_by_default():
+    """Défaut (freeze_cursor false) : le curseur suit la main pendant tout le défilement, et
+    aucun écart n'est créé à la sortie (test réel : figé puis absorbé, il restait à
+    500-1000 px de la main)."""
+    m = scroll_machine(exit_grace_ms=0)
+    t = enter_scroll(m, activate(m))
+    position = P
+    for i in range(1, 11):
+        position = (0.5, 0.5 - 0.02 * i)
+        events = m.update(t, TWO, position)
+        t += 33
+        assert only(events, MoveTo) == [MoveTo(*pin(position))]  # sur la main, à chaque image
+    events = m.update(t, OPEN, (0.5, 0.29))  # sortie
+    assert m.state == State.ACTIVE
+    assert only(events, MoveTo) == [MoveTo(*pin((0.5, 0.29)))]  # toujours sur la main
+    assert m._offset == (0.0, 0.0)
+
+
+def test_joystick_held_offset_scrolls_until_the_posture_is_left():
+    """Mode joystick (défaut) : main tenue décalée vers le haut -> défilement continu
+    (contenu qui monte, dy < 0) ; retour dans la zone morte -> arrêt ; reprise du décalage ->
+    reprise ; sortie de la posture -> arrêt immédiat."""
+    m = scroll_machine(exit_grace_ms=150)
+    t = enter_scroll(m, activate(m))
+    held = (0.5, 0.5 - 0.3 * 0.2)  # 0,3 taille de main au-dessus du point d'entrée
+    scrolls = []
+    for _ in range(15):
+        scrolls += only(m.update(t, TWO, held), Scroll)
+        t += 33
+    assert len(scrolls) >= 13  # un cran fractionnaire à chaque image : défilement continu
+    for s in scrolls:
+        assert s.dy < 0 and s.dx == 0
+    _, back = run(m, t, [TWO] * 5, position=(0.5, 0.5 - 0.01 * 0.2))  # zone morte
+    assert only(back, Scroll) == []
+    t += 5 * 33
+    _, gone = run(m, t, [OPEN] * 3, position=held)  # posture quittée : arrêt immédiat
+    assert only(gone, Scroll) == []

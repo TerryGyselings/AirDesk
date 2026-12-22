@@ -128,7 +128,19 @@ class ScrollConfig:
     # après une sortie de défilement (débrayage).
     max_entry_speed: float = 1.2
     clutch_window_ms: float = 1500
-    # Mouvement : crans de molette par taille de main parcourue, sens naturel (le contenu
+    # Mode de défilement :
+    # - "joystick" : le décalage de la main depuis le point d'entrée donne une VITESSE de
+    #   défilement (on tient la main décalée, le contenu défile ; on revient, il s'arrête) ;
+    # - "touchpad" : le contenu suit le déplacement de la main (pavé tactile), retour = sens
+    #   inverse, d'où le débrayage.
+    mode: str = "joystick"
+    # Joystick : zone morte autour du point d'entrée (tailles de main), puis
+    # crans/s = joystick_gain x (décalage - zone morte) ^ joystick_exponent, plafonnés.
+    joystick_dead_zone: float = 0.06
+    joystick_gain: float = 40.0
+    joystick_exponent: float = 1.5
+    joystick_max_rate: float = 30.0
+    # Pavé tactile : crans de molette par taille de main parcourue, sens naturel (le contenu
     # suit la main), axe verrouillé au-delà de axis_lock_distance, bande morte dead_zone.
     gain: float = 6.0
     natural: bool = True
@@ -138,8 +150,12 @@ class ScrollConfig:
     # si le mouvement sur l'autre axe dépasse relock_ratio fois celui de l'axe verrouillé, on
     # bascule. 0 = jamais de changement d'axe.
     relock_ratio: float = 3.0
-    # Curseur à la sortie : "absorb" (l'écart curseur-main se résorbe avec le mouvement de
-    # la main, sans retard ni saut) ou "jump" (le curseur rejoint la main tout de suite).
+    # Curseur pendant le défilement : false (défaut, 2026-12-22) = il suit TOUJOURS la main,
+    # aucun écart n'est créé. true = figé pendant le défilement, puis à la sortie :
+    # "absorb" (l'écart curseur-main se résorbe avec le mouvement de la main) ou "jump" (le
+    # curseur rejoint la main tout de suite). Test réel : figé puis absorbé, le curseur
+    # restait à 500-1000 px de la main plus d'une seconde et dérivait.
+    freeze_cursor: bool = False
     exit_cursor: str = "absorb"
     absorb_ratio: float = 0.5
 
@@ -148,7 +164,7 @@ class ScrollConfig:
         for name in ("min_finger_extension", "max_folded_extension", "min_thumb_distance",
                      "max_thumb_closing_speed", "max_index_middle_gap", "exit_grace_ms",
                      "max_entry_speed", "clutch_window_ms", "gain", "axis_lock_distance",
-                     "dead_zone"):
+                     "dead_zone", "joystick_dead_zone", "joystick_gain", "joystick_max_rate"):
             if getattr(self, name) < 0:
                 errors.append(f"scroll.{name} doit être positif ou nul")
         if self.enter_frames < 1:
@@ -157,6 +173,10 @@ class ScrollConfig:
             errors.append("scroll.dead_zone doit rester sous scroll.axis_lock_distance")
         if self.relock_ratio != 0 and self.relock_ratio <= 1:
             errors.append("scroll.relock_ratio doit valoir 0 (désactivé) ou plus de 1")
+        if self.mode not in ("joystick", "touchpad"):
+            errors.append(f"scroll.mode inconnu : '{self.mode}' (choix : joystick, touchpad)")
+        if self.joystick_exponent <= 0:
+            errors.append("scroll.joystick_exponent doit être strictement positif")
         if self.exit_cursor not in ("absorb", "jump"):
             errors.append(f"scroll.exit_cursor inconnu : '{self.exit_cursor}' "
                           "(choix : absorb, jump)")
@@ -387,6 +407,14 @@ def apply_cli_overrides(
     if height is not None:
         changes["height"] = height
     return replace(camera, **changes)
+
+
+def apply_scroll_mode_override(scroll: ScrollConfig, mode: str | None = None) -> ScrollConfig:
+    """Option --scroll-mode (joystick ou touchpad) : elle prime sur les fichiers ; pratique
+    pour comparer les deux modes sans éditer gestures.yaml."""
+    if mode is None:
+        return scroll
+    return replace(scroll, mode=mode)  # validé par ScrollConfig.__post_init__
 
 
 def apply_hand_override(hand: HandConfig, preferred: str | None = None) -> HandConfig:

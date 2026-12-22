@@ -17,10 +17,9 @@ donc rien ne doit se déclencher tant que l'utilisateur ne l'a pas clairement de
     DÉFILEMENT ──(posture quittée exit_grace_ms, ou pouce au contact)──▶ ACTIF
 
 Défilement (2026-12-22, voir interpretation/scroll.py) : index et majeur tendus, pouce loin.
-Le contenu suit la main (Scroll, en crans de molette) ; le curseur est FIGÉ pendant le
-défilement (la molette agit sous le curseur). À la sortie, en pointage absolu, l'écart entre
-le curseur figé et la main se résorbe avec le mouvement de la main (scroll.exit_cursor
-"absorb"), ou le curseur rejoint la main tout de suite ("jump").
+Défilement en mode joystick (défaut : le décalage de la main donne une vitesse) ou pavé
+tactile (le contenu suit la main). Le curseur suit TOUJOURS la main (scroll.freeze_cursor
+false). Option freeze_cursor true : curseur figé, puis écart absorbé ou saut à la sortie.
 
 Vocabulaire (2026-12-22) : le geste est reconnu par les doigts qui touchent le pouce, plus
 par la durée ni le déplacement. Le curseur n'est JAMAIS gelé : il suit la main à chaque
@@ -403,11 +402,15 @@ class GestureStateMachine:
         if self.state == State.SCROLLING:
             if self._update_scrolling(t_ms, features, block, index_value, middle_value,
                                       scroll_point, scroll_size, events):
-                return events  # curseur figé pendant le défilement
+                if not self.scroll.freeze_cursor:
+                    self._move_cursor(pointer, events)  # le curseur suit toujours la main
+                return events
             self._leave_scroll(t_ms, pointer)
         elif self.state == State.ACTIVE and self._scroll_entry(t_ms, block, inside,
                                                                scroll_point, wrist_speed):
-            return events  # entrée en défilement : le curseur se fige ici
+            if not self.scroll.freeze_cursor:
+                self._move_cursor(pointer, events)
+            return events
         elif self.state == State.ACTIVE:
             self._update_active(t_ms, features, pointer, wrist_speed, inside, index_value,
                                 middle_value, events)
@@ -473,7 +476,7 @@ class GestureStateMachine:
         self.state = State.SCROLLING
         self._posture_frames = 0
         self._scroll_exit_ms = None
-        self._scroll_tracker.start(scroll_point)  # nouvel ancrage : aucun saut
+        self._scroll_tracker.start(scroll_point, t_ms=t_ms)  # nouvel ancrage : aucun saut
         self._offset = (0.0, 0.0)  # écart remis à zéro à chaque entrée
         self.entry_block = "defilement"
         return True
@@ -485,8 +488,8 @@ class GestureStateMachine:
         - pouce au contact de l'index ou du majeur : sortie IMMÉDIATE (le contact sera traité
           normalement à l'image suivante, avec toutes ses règles) ;
         - posture quittée : sortie après `exit_grace_ms` ; pendant ce délai rien n'est émis
-          (la main revient peut-être en arrière pour un débrayage), et si la posture revient,
-          on repart d'un nouvel ancrage, en gardant l'axe.
+          (arrêt immédiat), et si la posture revient, on reprend (ScrollTracker.resume :
+          nouvel ancrage en pavé tactile, même ancre en joystick).
         """
         self.entry_block = "defilement"
         if index_value < self.pinch.enter or middle_value < self.pinch.middle_enter:
@@ -497,9 +500,9 @@ class GestureStateMachine:
             return t_ms - self._scroll_exit_ms < self.scroll.exit_grace_ms
         if self._scroll_exit_ms is not None:
             self._scroll_exit_ms = None
-            self._scroll_tracker.start(scroll_point, keep_axis=True)
+            self._scroll_tracker.resume(scroll_point, t_ms)
             return True
-        dx, dy = self._scroll_tracker.update(scroll_point, scroll_size)
+        dx, dy = self._scroll_tracker.update(scroll_point, scroll_size, t_ms)
         self.scroll_axis = self._scroll_tracker.axis or ""
         if dx != 0 or dy != 0:
             events.append(Scroll(dx, dy))
@@ -508,8 +511,10 @@ class GestureStateMachine:
         return True
 
     def _leave_scroll(self, t_ms, pointer) -> None:
-        """Sortie du défilement : retour en ACTIF. En pointage absolu, l'écart entre le
-        curseur figé et la main est gardé (mode absorb) puis résorbé par _move_cursor."""
+        """Sortie du défilement : retour en ACTIF. Par défaut (freeze_cursor false) le curseur
+        a suivi la main tout du long : aucun écart. Curseur figé (freeze_cursor true), en
+        pointage absolu : l'écart entre le curseur figé et la main est gardé (mode absorb)
+        puis résorbé par _move_cursor, ou annulé (jump)."""
         self.state = State.ACTIVE
         self._last_scroll_exit_ms = t_ms  # fenêtre de débrayage (clutch_window_ms)
         self.scroll_axis = ""
@@ -518,6 +523,8 @@ class GestureStateMachine:
         self._prev_pointer = pointer  # pointage relatif : pas de saut
         self._index_pinch.reset_contact()
         self._middle_pinch.reset()
+        if not self.scroll.freeze_cursor:
+            return  # le curseur a suivi la main : aucun écart n'est jamais créé
         if self.pointer.mode != "absolute" or self._last_target is None:
             return
         hand = zone_to_screen(pointer[0], pointer[1], self.pointer.zone)

@@ -41,6 +41,13 @@ def main() -> None:
              "de gestures.yaml / local.yaml)",
     )
     parser.add_argument(
+        "--scroll-mode",
+        choices=["joystick", "touchpad"],
+        default=None,
+        help="défilement à deux doigts : joystick (le décalage de la main donne une vitesse) "
+             "ou touchpad (le contenu suit la main) ; défaut : scroll.mode de gestures.yaml",
+    )
+    parser.add_argument(
         "--log",
         action="store_true",
         help="enregistre les mesures de chaque image dans data/logs/ (nombres seulement)",
@@ -61,6 +68,7 @@ def main() -> None:
             show_preview=not args.no_preview,
             log=args.log,
             hand_side=args.hand,
+            scroll_mode=args.scroll_mode,
         )
     except KeyboardInterrupt:
         pass

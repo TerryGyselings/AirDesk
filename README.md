@@ -234,23 +234,28 @@ qui dépendent justement de `click_max_ms`.
 ## Défilement à deux doigts
 
 Posture : **index et majeur tendus** (collés ou légèrement écartés), annulaire et
-auriculaire repliés, **pouce replié ou sur le côté, loin des deux doigts**. Le contenu suit
-la main (sens naturel, `scroll.natural`) ; l'axe (vertical ou horizontal) est choisi au
-premier mouvement net (`axis_lock_distance`), et il change si la main part franchement dans
-l'autre direction (`relock_ratio`). On entre depuis l'état actif après `enter_frames`
-images de posture stable, **main lente** (`max_entry_speed` : une main ouverte qui pointe
-vite replie à moitié ses derniers doigts) ; on sort en quittant la posture
-(`exit_grace_ms`) ou dès que le pouce touche l'index ou le majeur.
+auriculaire repliés, **pouce replié ou sur le côté, loin des deux doigts**. On entre depuis
+l'état actif après `enter_frames` images de posture stable, **main lente**
+(`max_entry_speed` : une main ouverte qui pointe vite replie à moitié ses derniers doigts) ;
+on sort en quittant la posture (`exit_grace_ms`) ou dès que le pouce touche l'index ou le
+majeur (pouce + index + majeur = pincement à trois doigts = **glisser**).
 
-**Débrayage : ouvrir la main** (main OUVERTE), la ramener, reprendre la posture deux
-doigts. **Jamais en rapprochant le pouce** : pouce + index + majeur, c'est un pincement à
-trois doigts, donc un **glisser** (bouton enfoncé). Pendant `clutch_window_ms` (1,5 s)
-après une sortie, la condition de vitesse ne s'applique pas : on peut revenir vite. La
-reprise repart d'un nouveau point d'ancrage, sans saut. Le curseur est **figé** pendant le défilement ; à
-la sortie, l'écart avec la main se résorbe avec le mouvement de la main
-(`exit_cursor: absorb`, sans retard) ou le curseur la rejoint tout de suite (`jump`).
-Sous Windows, molette haute résolution (`SendInput`, fractions de cran) ; ailleurs, pynput
-par crans. Les seuils de `scroll:` sont réglés sur le protocole v6 (journal du 2026-12-22).
+Deux modes (`scroll.mode`, ou `airdesk --scroll-mode joystick|touchpad`) :
+
+- **joystick (défaut)** : le point où l'on prend la posture devient le centre. Décaler la
+  main vers le haut (ou le bas, la gauche, la droite) fait défiler **en continu**, d'autant
+  plus vite que le décalage est grand (`joystick_gain`, `joystick_exponent`, plafond
+  `joystick_max_rate`) ; revenir au centre (zone morte `joystick_dead_zone`) arrête. Pas de
+  débrayage à faire ;
+- **touchpad** : le contenu suit le déplacement de la main ; pour continuer dans le même
+  sens, débrayer **main ouverte** (jamais en rapprochant le pouce), revenir, reprendre.
+
+Dans les deux modes : sens naturel (`natural` : main vers le haut = contenu qui monte), axe
+choisi au premier mouvement net (`axis_lock_distance`) et changé si la main part franchement
+dans l'autre direction (`relock_ratio`), et **le curseur suit toujours la main**
+(`freeze_cursor: false`). Sous Windows, molette haute résolution (`SendInput`, fractions de
+cran) ; ailleurs, pynput par crans. Seuils de posture réglés sur le protocole v6 (journal du
+2026-12-22).
 
 ```bash
 python scripts/record_gestures.py --participant P01 --protocol 6     # ~5 min, guidé
